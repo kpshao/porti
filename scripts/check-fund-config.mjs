@@ -399,7 +399,7 @@ const READ_GROUPS = `(() => {
       return {
         name: trs[0]?.children[0]?.textContent?.trim() ?? '',
         codes: trs
-          .map((tr) => tr.children[tr.children.length - 9]?.textContent?.trim() ?? '')
+          .map((tr) => tr.children[tr.children.length - 10]?.textContent?.trim() ?? '')
           .filter(Boolean)
       }
     })
