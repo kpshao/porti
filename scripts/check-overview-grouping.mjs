@@ -220,8 +220,8 @@ const state = await evalJs(`(() => {
       firstRowCells: first ? first.children.length : 0,
       otherRowCells: trs.slice(1).map((tr) => tr.children.length),
       rows: trs.map((tr) => {
-        // 组内首行 11 格（含两个合并列），其余行 9 格；差值即偏移
-        const off = tr.children.length - 9
+        // 组内首行 12 格（含两个合并列），其余行 10 格；差值即偏移
+        const off = tr.children.length - 10
         return {
           code: tr.children[off]?.textContent?.trim() ?? '',
           marketValue: tr.children[off + 5]?.textContent?.trim() ?? '',
@@ -282,6 +282,7 @@ const HEADERS = [
   '持仓成本',
   '最新净值',
   '市值',
+  '市值占比',
   '持仓盈亏',
   '盈亏比例',
   '年化收益率'
@@ -290,7 +291,7 @@ console.log(`持仓明细：${state.groups.length} 组 / ${state.groups.reduce((
 
 check(
   JSON.stringify(state.headers) === JSON.stringify(HEADERS),
-  '表头为 11 列且「形态 / 形态汇总」在最前',
+  '表头为 12 列且「形态 / 形态汇总」在最前',
   `实际 ${state.headers.join('/')}`
 )
 
@@ -339,9 +340,9 @@ for (const g of state.groups) {
   const n = String(g.rows.length)
   if (g.lead[0]?.rowSpan !== n) spanBad.push(`${label}形态 rowspan=${g.lead[0]?.rowSpan} ≠ ${n}`)
   if (g.lead[1]?.rowSpan !== n) spanBad.push(`${label}形态汇总 rowspan=${g.lead[1]?.rowSpan} ≠ ${n}`)
-  if (g.firstRowCells !== 11) spanBad.push(`${label}首行 ${g.firstRowCells} 格 ≠ 11`)
-  if (g.otherRowCells.some((c) => c !== 9)) {
-    spanBad.push(`${label}非首行格数 ${g.otherRowCells.join(',')} ≠ 9`)
+  if (g.firstRowCells !== 12) spanBad.push(`${label}首行 ${g.firstRowCells} 格 ≠ 12`)
+  if (g.otherRowCells.some((c) => c !== 10)) {
+    spanBad.push(`${label}非首行格数 ${g.otherRowCells.join(',')} ≠ 10`)
   }
 }
 check(spanBad.length === 0, '两个合并列 rowSpan = 组内行数；组内其余行不含这两列', spanBad.join('; '))
