@@ -72,6 +72,9 @@ export default function Overview(): React.JSX.Element {
 
   const hasData = data !== null && data.funds.length > 0
 
+  // 市值占比权重映射（口径与缺失语义见 CONTEXT.md「市值占比」）
+  const weightByCode = new Map((data?.fundWeights ?? []).map((w) => [w.fundCode, w.weight]))
+
   // 已清仓持仓默认不显示（它们是数据，不是仓位）：开关打开后作为表尾一组出现，仍可点进基金详情
   const closedGroup = data?.closedGroup ?? null
   const heldGroups = data?.positionGroups ?? []
@@ -148,6 +151,7 @@ export default function Overview(): React.JSX.Element {
                     <th>持仓成本</th>
                     <th>最新净值</th>
                     <th>市值</th>
+                    <th>市值占比</th>
                     <th>持仓盈亏</th>
                     <th>盈亏比例</th>
                     <th>年化收益率</th>
@@ -190,6 +194,7 @@ export default function Overview(): React.JSX.Element {
                           <td>{formatMoney(p.costBasis)}</td>
                           <td>{formatNav(p.latestNav)}</td>
                           <td>{formatMoney(p.marketValue)}</td>
+                          <td>{formatPercent(weightByCode.get(p.fundCode))}</td>
                           <td className={pnlClass(p.pnl)}>{formatMoney(p.pnl)}</td>
                           <td className={pnlClass(p.pnlRatio)}>{formatPercent(p.pnlRatio)}</td>
                           <td className={pnlClass(annualized)}>{formatPercent(annualized)}</td>

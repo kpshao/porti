@@ -393,13 +393,16 @@ const READ_GROUPS = `(() => {
   )
   const table = card?.querySelector('table')
   if (!table) return { error: 'no-table' }
+  // 列按表头名定位：合并列在某行未渲染时，表头数与单元格数之差即该行的缺失列数（不绑定总列数）
+  const headers = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
+  const codeCol = headers.indexOf('代码')
   return {
     groups: [...table.querySelectorAll('tbody')].map((tb) => {
       const trs = [...tb.querySelectorAll('tr')]
       return {
         name: trs[0]?.children[0]?.textContent?.trim() ?? '',
         codes: trs
-          .map((tr) => tr.children[tr.children.length - 9]?.textContent?.trim() ?? '')
+          .map((tr) => tr.children[codeCol - (headers.length - tr.children.length)]?.textContent?.trim() ?? '')
           .filter(Boolean)
       }
     })
