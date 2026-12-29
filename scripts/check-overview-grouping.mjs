@@ -185,6 +185,9 @@ const state = await evalJs(`(() => {
   const table = card.querySelector('table.table')
   if (!table) return { error: 'no-table' }
   const headers = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
+  // 列按表头名定位：合并列在某行未渲染时，表头数与单元格数之差即该行的缺失列数（不绑定总列数）
+  const codeCol = headers.indexOf('代码')
+  const marketValueCol = headers.indexOf('市值')
   const readCell = (el) => {
     if (!el) return null
     const cs = getComputedStyle(el)
@@ -220,11 +223,10 @@ const state = await evalJs(`(() => {
       firstRowCells: first ? first.children.length : 0,
       otherRowCells: trs.slice(1).map((tr) => tr.children.length),
       rows: trs.map((tr) => {
-        // 组内首行 12 格（含两个合并列），其余行 10 格；差值即偏移
-        const off = tr.children.length - 10
+        const gap = headers.length - tr.children.length
         return {
-          code: tr.children[off]?.textContent?.trim() ?? '',
-          marketValue: tr.children[off + 5]?.textContent?.trim() ?? '',
+          code: tr.children[codeCol - gap]?.textContent?.trim() ?? '',
+          marketValue: tr.children[marketValueCol - gap]?.textContent?.trim() ?? '',
           wrapped: [...tr.children].flatMap(wrappedTexts)
         }
       })
@@ -291,7 +293,7 @@ console.log(`持仓明细：${state.groups.length} 组 / ${state.groups.reduce((
 
 check(
   JSON.stringify(state.headers) === JSON.stringify(HEADERS),
-  '表头为 12 列且「形态 / 形态汇总」在最前',
+  `表头为 ${HEADERS.length} 列且「形态 / 形态汇总」在最前`,
   `实际 ${state.headers.join('/')}`
 )
 
@@ -340,9 +342,11 @@ for (const g of state.groups) {
   const n = String(g.rows.length)
   if (g.lead[0]?.rowSpan !== n) spanBad.push(`${label}形态 rowspan=${g.lead[0]?.rowSpan} ≠ ${n}`)
   if (g.lead[1]?.rowSpan !== n) spanBad.push(`${label}形态汇总 rowspan=${g.lead[1]?.rowSpan} ≠ ${n}`)
-  if (g.firstRowCells !== 12) spanBad.push(`${label}首行 ${g.firstRowCells} 格 ≠ 12`)
-  if (g.otherRowCells.some((c) => c !== 10)) {
-    spanBad.push(`${label}非首行格数 ${g.otherRowCells.join(',')} ≠ 10`)
+  if (g.firstRowCells !== state.headers.length) {
+    spanBad.push(`${label}首行 ${g.firstRowCells} 格 ≠ ${state.headers.length}`)
+  }
+  if (g.otherRowCells.some((c) => c !== state.headers.length - 2)) {
+    spanBad.push(`${label}非首行格数 ${g.otherRowCells.join(',')} ≠ ${state.headers.length - 2}`)
   }
 }
 check(spanBad.length === 0, '两个合并列 rowSpan = 组内行数；组内其余行不含这两列', spanBad.join('; '))

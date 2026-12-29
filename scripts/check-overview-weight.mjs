@@ -4,7 +4,8 @@
 // 用法：node scripts/check-overview-weight.mjs [--port 9341]
 //
 // 流程：npm run build -> 复制真实 porti.db 到临时 profile -> 启动 Electron ->
-//       等启动自动抓取净值结束 -> 库内独立重算 -> 刷新页面 -> CDP 断言概览持仓明细。
+//       等启动自动抓取净值结束 -> 向临时库副本注入合成边界持仓 -> 库内独立重算 ->
+//       刷新页面 -> CDP 断言概览持仓明细。
 //
 // 断言（口径见 spec #44「市值占比」与工单 #45）：
 //   1. 表头为 12 列，「市值占比」紧邻「市值」之后、「持仓盈亏」之前；
@@ -13,12 +14,18 @@
 //   3. 缺最新净值的在持行 / 可估值市值合计 ≤ 0 时显示「—」；
 //   4. 新列单元格不带 positive / negative 颜色类；
 //   5. 打开「显示已清仓」后，已清仓行显示「—」；
-//   6. 默认窗口下不产生横向滚动、新列单元格不折行。
+//   6. 默认窗口下不产生横向滚动，表头与单元格均不折行。
+//
+// 合成夹具（只写入临时 profile 的库副本，不触真实库；92xxxx 为不存在的代码，
+// 注入在启动自动抓取结束后，避免被抓取改写或拖慢启动）：
+//   920001 合成可估值：在持 + 有净值（占比有数值）；
+//   920002 合成缺净值：在持 + 无净值（占比「—」）；
+//   920003 合成已清仓：买入后份额归零（打开「显示已清仓」后占比「—」）。
 //
 // 独立事实来源：系统 sqlite3 直读库副本，脚本内按 spec 公式独立重算，不复用 src/engine。
 // 隐私：公开仓库，脚本只打印计数与一致性，绝不回显真实金额、份额或基金名。
 //
-// 退出码：0 = 通过（含 SKIP：无真实库或无在持持仓）；1 = RED。
+// 退出码：0 = 通过（含 SKIP：无真实库）；1 = RED。
 //
 // 已知陷阱：本机 shell 可能导出 ELECTRON_RUN_AS_NODE=1，spawn 前必须 delete，
 // 否则 Electron 退化为纯 Node（--remote-debugging-port 失效、页面永远起不来）；
@@ -188,6 +195,38 @@ function sqliteRows(sql) {
   throw new Error(lastErr)
 }
 
+/** sqlite3 写库副本（仅用于注入合成夹具；同样以 .timeout 避开应用写库瞬间的锁） */
+function sqliteExec(sql) {
+  const q = spawnSync('sqlite3', ['-cmd', '.timeout 5000', dbPath, sql])
+  if (q.status !== 0) throw new Error(q.stderr?.toString().trim() || '未知错误')
+}
+
+// 合成边界持仓：让「缺净值的在持行」与「已清仓行」不依赖真实库恰好有样本
+const SYNTH = { valued: '920001', missingNav: '920002', closed: '920003' }
+try {
+  sqliteExec(`
+    DELETE FROM nav_history WHERE fund_code IN ('${SYNTH.valued}','${SYNTH.missingNav}','${SYNTH.closed}');
+    DELETE FROM transactions WHERE fund_code IN ('${SYNTH.valued}','${SYNTH.missingNav}','${SYNTH.closed}');
+    DELETE FROM funds WHERE code IN ('${SYNTH.valued}','${SYNTH.missingNav}','${SYNTH.closed}');
+    INSERT INTO funds (code, name, fund_type, ledger_category, product_form, equity_ratio, equity_ratio_source, equity_ratio_as_of, created_at) VALUES
+      ('${SYNTH.valued}', '合成可估值', '一级债基', '债', '纯债', 0, 'manual', NULL, '2026-01-01'),
+      ('${SYNTH.missingNav}', '合成缺净值', '一级债基', '债', '纯债', 0, 'manual', NULL, '2026-01-01'),
+      ('${SYNTH.closed}', '合成已清仓', '一级债基', '债', '纯债', 0, 'manual', NULL, '2026-01-01');
+    INSERT INTO transactions (date, type, fund_code, amount, shares, nav, fee, note, created_at, updated_at) VALUES
+      ('2026-01-02', '买入', '${SYNTH.valued}', 1000, 1000, 1, 0, NULL, '2026-01-02', '2026-01-02'),
+      ('2026-01-02', '买入', '${SYNTH.missingNav}', 1000, 1000, 1, 0, NULL, '2026-01-02', '2026-01-02'),
+      ('2026-01-02', '买入', '${SYNTH.closed}', 500, 500, 1, 0, NULL, '2026-01-02', '2026-01-02'),
+      ('2026-01-03', '卖出', '${SYNTH.closed}', -500, -500, 1, 0, NULL, '2026-01-03', '2026-01-03');
+    INSERT INTO nav_history (fund_code, date, nav, source) VALUES
+      ('${SYNTH.valued}', '2026-01-20', 1.25, 'manual'),
+      ('${SYNTH.closed}', '2026-01-20', 1, 'manual');
+  `)
+} catch (e) {
+  console.error(`RED: 注入合成边界持仓失败：${e.message}`)
+  cleanup()
+  process.exit(1)
+}
+
 // 独立事实来源：库内基金 / 流水 / 最新净值 → 按 spec 公式重算每只基金的市值占比
 let expected
 try {
@@ -261,6 +300,9 @@ const READ_STATE = `(() => {
   const table = card.querySelector('table.table')
   if (!table) return { error: 'no-table' }
   const headers = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
+  // 列按表头名定位：合并列在某行未渲染时，表头数与单元格数之差即该行的缺失列数
+  const codeCol = headers.indexOf('代码')
+  const weightCol = headers.indexOf('市值占比')
   const isWrapped = (el) => {
     const r = document.createRange()
     r.selectNodeContents(el)
@@ -269,11 +311,10 @@ const READ_STATE = `(() => {
   const groups = [...table.querySelectorAll('tbody')].map((tb) => {
     const name = tb.querySelector('tr')?.children[0]?.textContent?.trim() ?? ''
     const rows = [...tb.querySelectorAll('tr')].map((tr) => {
-      // 组内首行 12 格（含两个合并列），其余行 10 格；差值即偏移
-      const off = tr.children.length - 10
-      const weightCell = tr.children[off + 6] ?? null
+      const gap = headers.length - tr.children.length
+      const weightCell = tr.children[weightCol - gap] ?? null
       return {
-        code: tr.children[off]?.textContent?.trim() ?? '',
+        code: tr.children[codeCol - gap]?.textContent?.trim() ?? '',
         weight: weightCell?.textContent?.trim() ?? '',
         weightClass: weightCell?.className ?? '',
         weightWrapped: weightCell ? isWrapped(weightCell) : false
@@ -282,12 +323,18 @@ const READ_STATE = `(() => {
     return { name, rows }
   })
   const wrap = table.parentElement?.classList.contains('table-scroll-x') ? table.parentElement : null
+  const cardStyle = getComputedStyle(card)
   return {
     headers,
     groups,
     marketIndex: headers.indexOf('市值'),
-    weightIndex: headers.indexOf('市值占比'),
+    weightIndex: weightCol,
     pnlIndex: headers.indexOf('持仓盈亏'),
+    headerWrapped: [...table.querySelectorAll('thead th')]
+      .filter(isWrapped)
+      .map((th) => th.textContent.trim()),
+    containerWidth:
+      card.clientWidth - parseFloat(cardStyle.paddingLeft) - parseFloat(cardStyle.paddingRight),
     tableScroll:
       wrap === null
         ? null
@@ -339,7 +386,8 @@ for (const r of heldRows) {
     continue
   }
   const got = percent(r.weight)
-  if (got === null || Number.isNaN(got) || Math.abs(got - want) > 0.005 + 1e-9) {
+  // 显示为 2 位小数百分比：把比例四舍五入到 0.0001，最大偏差为半个单位 0.00005
+  if (got === null || Number.isNaN(got) || Math.abs(got - want) > 0.00005 + 1e-9) {
     weightBad.push(`${r.code} 数值与库内重算不符`)
   }
 }
@@ -350,6 +398,21 @@ check(
 )
 console.log(`  其中显示「—」的在持行 ${dashCount} 只（缺最新净值或市值合计异常，与库内一致）`)
 
+// 合成夹具的边界行必须真的出现在表内并按口径显示，不依赖真实库恰好有这类样本
+const heldByCode = new Map(heldRows.map((r) => [r.code, r]))
+const synthValued = heldByCode.get(SYNTH.valued)
+check(
+  synthValued !== undefined && Number.isFinite(percent(synthValued.weight)),
+  '可估值在持基金行显示数值占比（合成夹具）',
+  synthValued === undefined ? '未找到合成可估值行' : `显示 ${synthValued.weight}`
+)
+const synthMissingNav = heldByCode.get(SYNTH.missingNav)
+check(
+  synthMissingNav !== undefined && synthMissingNav.weight === '—',
+  '缺最新净值的在持基金行显示「—」（合成夹具）',
+  synthMissingNav === undefined ? '未找到合成缺净值行' : ''
+)
+
 // 新列不着色：不带 positive / negative 类
 const colorBad = state.groups
   .flatMap((g) => g.rows)
@@ -357,19 +420,25 @@ const colorBad = state.groups
   .map((r) => r.code)
 check(colorBad.length === 0, '市值占比列不带 positive / negative 颜色类', colorBad.join(', '))
 
-// 布局：默认窗口不横向滚动；新列不折行
+// 布局：默认窗口不横向滚动；表头与单元格均不折行
+console.log(`  默认窗口下持仓明细容器宽度 ${state.containerWidth}px`)
 const scroll = state.tableScroll
 check(
   scroll !== null && scroll.scrollWidth <= scroll.clientWidth + 1,
   '默认窗口下不产生横向滚动',
   scroll ? `${scroll.scrollWidth} vs ${scroll.clientWidth}` : '缺少 .table-scroll-x'
 )
+check(
+  state.headerWrapped.length === 0,
+  '表头在默认窗口下不折行',
+  state.headerWrapped.join(', ')
+)
 const wrappedBad = state.groups.flatMap((g) => g.rows).filter((r) => r.weightWrapped).map((r) => r.code)
 check(wrappedBad.length === 0, '市值占比列在默认窗口下不折行', wrappedBad.join(', '))
 
 // 已清仓行：打开开关后占比显示「—」
 if (expected.closed.length === 0) {
-  console.log('提示：库中无已清仓基金，跳过「显示已清仓」相关断言')
+  check(false, '库中应有合成已清仓基金（夹具注入失败）')
 } else {
   const toggled = await evalJs(`(() => {
     const card = [...document.querySelectorAll('.card')].find(
@@ -388,6 +457,12 @@ if (expected.closed.length === 0) {
     const closedGroup = closedState.groups.find((g) => g.name === '已清仓') ?? null
     check(closedGroup !== null, '打开开关后出现「已清仓」组')
     if (closedGroup !== null) {
+      const closedByCode = new Map(closedGroup.rows.map((r) => [r.code, r]))
+      check(
+        closedByCode.get(SYNTH.closed)?.weight === '—',
+        '合成已清仓行的市值占比显示「—」',
+        closedByCode.has(SYNTH.closed) ? '' : '未找到合成已清仓行'
+      )
       const closedBad = closedGroup.rows.filter((r) => r.weight !== '—').map((r) => r.code)
       check(
         closedBad.length === 0,
