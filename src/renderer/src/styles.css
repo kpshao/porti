@@ -347,9 +347,9 @@ body {
   margin-right: 4px;
 }
 
-/* 概览持仓明细：11 列在默认窗口（1280，可用约 1018px）下需把横向内边距收紧到 6px——
-   组汇总的「盈亏比例 / 年化收益率」全称子行（12px）比原短标签宽约 32px，8px 内边距会横向滚动
-   （1036 > 1018）；6px 后自然宽度约 992px，滚动宽度回到可用宽度（1018 = 1018）。
+/* 概览持仓明细：12 列在默认窗口（1280，可用约 1003px，含竖向滚动条）下需把横向内边距
+   收紧到 2px——新增「市值占比」列后 6px 内边距会把基金名称列挤到折行；2px 后自然宽度
+   约 967px，仍能放下最长名称（12 列合计省约 96px）。组汇总两列保留 6px 呼吸空间。
    窗口更窄时由 .table-scroll-x 在卡片内横向滚动承接。 */
 .card-positions {
   container-type: inline-size;
@@ -361,12 +361,14 @@ body {
 
 .table-positions th,
 .table-positions td {
-  padding-left: 6px;
-  padding-right: 6px;
+  padding-left: 2px;
+  padding-right: 2px;
 }
 
 /* 组标签永不折行：产品形态标签断行在任何宽度下都是错的 */
 .table-positions .group-cell {
+  padding-left: 6px;
+  padding-right: 6px;
   white-space: nowrap;
 }
 
@@ -376,7 +378,7 @@ body {
   white-space: nowrap;
 }
 
-/* 卡片内宽不足以放下 11 列时，允许表头与名称折行，减少横向滚动量 */
+/* 卡片内宽不足以放下 12 列时，允许表头与名称折行，减少横向滚动量 */
 @container (max-width: 1006px) {
   .table-positions th {
     white-space: normal;

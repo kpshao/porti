@@ -188,7 +188,8 @@ export function registerDataIpc(): void {
         positionGroups: [],
         closedGroup: null,
         summary: null,
-        comparison: computeAllocationComparison([], [], [])
+        comparison: computeAllocationComparison([], [], []),
+        fundWeights: []
       }
     }
     const funds = selectFunds(db)
@@ -204,7 +205,8 @@ export function registerDataIpc(): void {
       positionGroups: groupPositionsByProductForm(positions, transactions, today),
       closedGroup: groupClosedPositions(positions),
       summary: computeSummaryData(positions, transactions, navPoints, today),
-      comparison
+      comparison,
+      fundWeights: computeConcentrationMetrics(positions).weights
     }
   })
 
