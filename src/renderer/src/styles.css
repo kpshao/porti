@@ -378,8 +378,9 @@ body {
   white-space: nowrap;
 }
 
-/* 卡片内宽不足以放下 12 列时，允许表头与名称折行，减少横向滚动量 */
-@container (max-width: 1006px) {
+/* 卡片内宽不足以放下 12 列时，允许表头与名称折行，减少横向滚动量。
+   阈值须低于默认窗口下的容器宽度（实测 1003px），确保默认窗口内两者保持 nowrap */
+@container (max-width: 1000px) {
   .table-positions th {
     white-space: normal;
   }

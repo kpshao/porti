@@ -204,6 +204,12 @@ const READ_POSITIONS = `(() => {
   if (!card) return { error: 'no-card' }
   const btn = [...card.querySelectorAll('button')].find((b) => b.textContent.trim() === '显示已清仓')
   const table = card.querySelector('table.table')
+  const headers = table ? [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim()) : []
+  // 列按表头名定位：合并列在某行未渲染时，表头数与单元格数之差即该行的缺失列数（不绑定总列数）
+  const codeCol = headers.indexOf('代码')
+  const nameCol = headers.indexOf('名称')
+  const sharesCol = headers.indexOf('份额')
+  const marketValueCol = headers.indexOf('市值')
   const groups = !table ? [] : [...table.querySelectorAll('tbody')].map((tb) => {
     const trs = [...tb.querySelectorAll('tr')]
     const first = trs[0] ?? null
@@ -212,12 +218,12 @@ const READ_POSITIONS = `(() => {
       headMarketValue: first?.children[1]?.textContent?.trim() ?? '',
       rowSpan: Number(first?.children[0]?.getAttribute('rowspan') ?? 0),
       rows: trs.map((tr) => {
-        const off = tr.children.length - 10 // 组内首行 12 格（两个合并列），其余 10 格
+        const gap = headers.length - tr.children.length
         return {
-          code: tr.children[off]?.textContent?.trim() ?? '',
-          name: tr.children[off + 1]?.querySelector('.fund-link')?.textContent?.trim() ?? '',
-          shares: tr.children[off + 2]?.textContent?.trim() ?? '',
-          marketValue: tr.children[off + 5]?.textContent?.trim() ?? ''
+          code: tr.children[codeCol - gap]?.textContent?.trim() ?? '',
+          name: tr.children[nameCol - gap]?.querySelector('.fund-link')?.textContent?.trim() ?? '',
+          shares: tr.children[sharesCol - gap]?.textContent?.trim() ?? '',
+          marketValue: tr.children[marketValueCol - gap]?.textContent?.trim() ?? ''
         }
       })
     }
@@ -225,7 +231,7 @@ const READ_POSITIONS = `(() => {
   return {
     toggleExists: btn !== undefined,
     toggleActive: btn?.className.includes('btn-primary') ?? false,
-    headers: table ? [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim()) : [],
+    headers,
     groups,
     emptyHint: !table ? card.querySelector('p.muted')?.textContent?.trim() ?? '' : ''
   }
@@ -347,11 +353,14 @@ if (closedFunds.length === 0) {
     const card = [...document.querySelectorAll('.card')].find(
       (c) => c.querySelector('h2')?.textContent === '持仓明细'
     )
+    const table = card.querySelector('table.table')
+    const headers = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
+    const codeCol = headers.indexOf('代码')
     const last = card.querySelector('table.table tbody:last-child')
     const link = last?.querySelector('tr .fund-link')
     if (!link) return null
     const tr = link.closest('tr')
-    const code = tr.children[tr.children.length - 10]?.textContent?.trim() ?? ''
+    const code = tr.children[codeCol - (headers.length - tr.children.length)]?.textContent?.trim() ?? ''
     link.click()
     return code
   })()`)

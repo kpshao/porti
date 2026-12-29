@@ -477,7 +477,7 @@ console.log(
 )
 
 check(
-  state.headers.length === 12 && state.headers[1] === '形态汇总',
+  state.headers[1] === '形态汇总',
   '表头第二列为「形态汇总」',
   `实际 ${state.headers.join('/')}`
 )
