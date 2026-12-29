@@ -72,7 +72,7 @@ export default function Overview(): React.JSX.Element {
 
   const hasData = data !== null && data.funds.length > 0
 
-  // 市值占比（= 集中度权重 w_i）：只含可估值在持基金；查不到即无定义（缺净值 / 已清仓 / 零市值异常）
+  // 市值占比权重映射（口径与缺失语义见 CONTEXT.md「市值占比」）
   const weightByCode = new Map((data?.fundWeights ?? []).map((w) => [w.fundCode, w.weight]))
 
   // 已清仓持仓默认不显示（它们是数据，不是仓位）：开关打开后作为表尾一组出现，仍可点进基金详情
