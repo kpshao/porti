@@ -9,7 +9,7 @@ import { daysBetween, isValidDateString, normalizeFundCode, sharesAsOf } from '.
 import type { Fund, NavPoint, Transaction } from '../engine'
 import { addDays, isWeekday, todayString } from './date'
 import { selectFunds, selectNavPoints, selectTransactions } from './repo'
-import type { FetchStatus, NavFetchResult, NavInput } from './navTypes'
+import type { FetchStatus, NavFetchEvent, NavFetchProgress, NavFetchResult, NavInput } from './navTypes'
 import { ensureFundExists } from './transactionService'
 
 /**
@@ -25,10 +25,43 @@ export interface NavFetchOptions {
   sleep?: Sleep // 默认真实等待；测试注入空实现
 }
 
-let lastFetchStatus: FetchStatus = { state: 'idle', message: '尚未尝试抓取', finishedAt: null }
+/** 抓取过程上报进度的回调（事件协议见 navTypes.ts 的 NavFetchProgress） */
+export type NavProgressListener = (progress: NavFetchProgress) => void
+
+/** 抓取运行选项：在 NavFetchOptions 基础上增加抓取过程的进度回调 */
+export interface NavFetchRunOptions extends NavFetchOptions {
+  onProgress?: NavProgressListener
+}
+
+let lastFetchStatus: FetchStatus = {
+  state: 'idle',
+  message: '尚未尝试抓取',
+  finishedAt: null,
+  progress: null
+}
 
 export function getFetchStatus(): FetchStatus {
   return lastFetchStatus
+}
+
+const fetchEventSubscribers = new Set<(event: NavFetchEvent) => void>()
+
+/** 订阅抓取事件（进度与终态，协议见 navTypes.ts 的 NavFetchEvent）；返回退订函数 */
+export function subscribeNavFetchEvents(listener: (event: NavFetchEvent) => void): () => void {
+  fetchEventSubscribers.add(listener)
+  return () => {
+    fetchEventSubscribers.delete(listener)
+  }
+}
+
+function emitFetchEvent(event: NavFetchEvent): void {
+  for (const listener of fetchEventSubscribers) {
+    try {
+      listener(event)
+    } catch {
+      // 订阅者异常不影响抓取与其他订阅者
+    }
+  }
 }
 
 /** 校验并归一化手动补录输入 */
@@ -84,12 +117,14 @@ interface BackfillOptions {
   today: string
   intervalMs: number
   sleep: Sleep
+  onProgress?: NavProgressListener
 }
 
 /**
  * 净值补齐（窗口、写入与来源规则见 CONTEXT.md「净值补齐」）：
  * 仅对窗口内持有工作日存在缺口的基金顺序发起历史请求并节流；历史接口返回整页数据，
  * 窗口与持有期过滤在客户端完成。单只请求失败不回退、不中断，记录代码后继续下一只。
+ * 每只基金开始处理（节流等待前）上报阶段 2 进度（i/N 为尝试口径，协议见 navTypes.ts 的 NavFetchProgress）。
  */
 async function backfillMissingNavs(
   db: Database.Database,
@@ -119,8 +154,16 @@ async function backfillMissingNavs(
   let backfilled = 0
   const failedCodes: string[] = []
   for (let i = 0; i < gapFunds.length; i += 1) {
-    if (i > 0) await options.sleep(options.intervalMs)
     const fund = gapFunds[i]
+    // 先推进进度再等待节流：等待期间横幅显示正在处理的这只，而不是残留上一只的 i-1/N
+    options.onProgress?.({
+      phase: 'backfill',
+      i: i + 1,
+      total: gapFunds.length,
+      fundCode: fund.code,
+      fundName: fund.name
+    })
+    if (i > 0) await options.sleep(options.intervalMs)
     let points: NavHistoryPoint[]
     try {
       points = await fetchNavHistory(fund.code, httpGet)
@@ -141,11 +184,13 @@ async function backfillMissingNavs(
 /**
  * 一键抓取：先为库内全部基金拉取最新净值并写入，成功后执行净值补齐（见 CONTEXT.md「净值补齐」）。
  * 最新净值请求失败原样抛出且不进入补齐；单只历史请求失败记录代码后继续。
+ * 进度事件由抓取过程经 options.onProgress 上报（阶段 1 开始一条，阶段 2 每只基金开始处理一条）；
+ * 抓取状态快照与终态事件由 runNavFetch 状态机拥有，不在本函数内处理。
  */
 export async function fetchAndSaveNavs(
   db: Database.Database,
   httpGet: HttpGet,
-  options: NavFetchOptions = {}
+  options: NavFetchRunOptions = {}
 ): Promise<NavFetchResult> {
   const funds = selectFunds(db)
   if (funds.length === 0) {
@@ -159,6 +204,7 @@ export async function fetchAndSaveNavs(
     }
   }
 
+  options.onProgress?.({ phase: 'latest' })
   const today = options.today ?? todayString()
   const quotes = await fetchNavQuotes(funds.map((f) => f.code), httpGet)
   const byCode = new Map(quotes.map((q) => [q.fundCode, q]))
@@ -182,7 +228,8 @@ export async function fetchAndSaveNavs(
   const backfill = await backfillMissingNavs(db, funds, insertNav, httpGet, {
     today,
     intervalMs: options.intervalMs ?? DEFAULT_REQUEST_INTERVAL_MS,
-    sleep: options.sleep ?? defaultSleep
+    sleep: options.sleep ?? defaultSleep,
+    onProgress: options.onProgress
   })
 
   const parts = [`成功写入 ${inserted} 条最新净值`]
@@ -200,25 +247,77 @@ export async function fetchAndSaveNavs(
   }
 }
 
-/** 执行一次抓取并记录状态。网络错误时状态置 failed 后重新抛出（界面据此提示手动补录）。 */
-export async function runNavFetch(
+/** 进行中的抓取（单飞互斥：进行中再次调用直接复用同一个 Promise 与结果） */
+let inFlightFetch: Promise<NavFetchResult> | null = null
+
+/**
+ * 单飞执行一次抓取（事件协议见 navTypes.ts 的 NavFetchEvent）。
+ * 职责划分：进度事件由抓取过程经 onProgress 上报（见 fetchAndSaveNavs）；
+ * 抓取状态快照与终态事件由本状态机拥有，终态事件只在本次运行结束时发一条。
+ * 单飞互斥：进行中再次调用（手动或启动自动抓取）复用同一个 Promise，不发起第二轮请求、不重复发事件。
+ * 网络错误时状态置 failed 后重新抛出（界面据此提示手动补录）。
+ */
+export function runNavFetch(
   db: Database.Database,
   httpGet: HttpGet = defaultHttpGet,
   options: NavFetchOptions = {}
 ): Promise<NavFetchResult> {
-  lastFetchStatus = { state: 'running', message: '正在抓取并补齐净值…', finishedAt: null }
+  if (inFlightFetch !== null) return inFlightFetch
+
+  lastFetchStatus = {
+    state: 'running',
+    message: '正在抓取并补齐净值…',
+    finishedAt: null,
+    progress: null
+  }
+  let resolveTask!: (result: NavFetchResult) => void
+  let rejectTask!: (error: unknown) => void
+  const inFlight = new Promise<NavFetchResult>((resolve, reject) => {
+    resolveTask = resolve
+    rejectTask = reject
+  })
+  inFlightFetch = inFlight
+  const clearInFlight = (): void => {
+    if (inFlightFetch === inFlight) inFlightFetch = null
+  }
+  inFlight.then(clearInFlight, clearInFlight)
+  // 此时 inFlightFetch 已就位：进度监听器内再次调用也会复用本次抓取
+  executeNavFetch(db, httpGet, options).then(resolveTask, rejectTask)
+  return inFlight
+}
+
+/** 写入终态状态快照并广播终态事件（进度清空） */
+function finishFetch(state: 'ok' | 'failed', message: string): void {
+  lastFetchStatus = {
+    state,
+    message,
+    finishedAt: new Date().toISOString(),
+    progress: null
+  }
+  emitFetchEvent({ type: 'finished', status: lastFetchStatus })
+}
+
+async function executeNavFetch(
+  db: Database.Database,
+  httpGet: HttpGet,
+  options: NavFetchOptions
+): Promise<NavFetchResult> {
+  const onProgress: NavProgressListener = (progress) => {
+    lastFetchStatus = { ...lastFetchStatus, progress }
+    emitFetchEvent({ type: 'progress', progress })
+  }
   try {
-    const result = await fetchAndSaveNavs(db, httpGet, options)
-    lastFetchStatus = { state: 'ok', message: result.message, finishedAt: new Date().toISOString() }
+    const result = await fetchAndSaveNavs(db, httpGet, { ...options, onProgress })
+    finishFetch('ok', result.message)
     return result
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
-    lastFetchStatus = { state: 'failed', message: `抓取失败：${detail}`, finishedAt: new Date().toISOString() }
+    finishFetch('failed', `抓取失败：${detail}`)
     throw e
   }
 }
 
-/** 启动自动抓取：成功静默更新，失败静默不阻塞（状态经 getFetchStatus 供界面展示） */
+/** 启动自动抓取：成功静默更新，失败静默不阻塞（状态快照与抓取事件由 runNavFetch 记录并广播） */
 export async function autoFetchNavs(
   db: Database.Database,
   httpGet: HttpGet = defaultHttpGet

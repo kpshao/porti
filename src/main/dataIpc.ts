@@ -52,8 +52,13 @@ import type {
   FundConfigData
 } from './fundConfigTypes'
 import { createEquityFetchService } from './equityFetchService'
-import { getFetchStatus, runNavFetch, upsertManualNav } from './navService'
-import type { FetchStatus, NavData, NavFetchResult, NavInput } from './navTypes'
+import {
+  getFetchStatus,
+  runNavFetch,
+  subscribeNavFetchEvents,
+  upsertManualNav
+} from './navService'
+import type { FetchStatus, NavData, NavFetchEvent, NavFetchResult, NavInput } from './navTypes'
 import { loadBucketTargets, saveBucketTargets } from './targetService'
 import type { OverviewData } from './overviewTypes'
 import type { StatsData } from './statsTypes'
@@ -160,7 +165,14 @@ export function registerDataIpc(): void {
     equityFetchService.discard(fundCode)
   })
 
-  // ---------- 净值管理页：历史数据 + 抓取并补齐净值 + 手动补录 + 启动抓取状态 ----------
+  // ---------- 净值管理页：历史数据 + 抓取并补齐净值 + 手动补录 + 抓取状态 ----------
+
+  // 抓取并补齐净值：抓取事件广播给所有窗口（事件协议见 navTypes.ts 的 NavFetchEvent）
+  subscribeNavFetchEvents((event: NavFetchEvent) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('nav:fetch-event', event)
+    }
+  })
 
   ipcMain.handle('nav:data', (): NavData => {
     const db = getDb()
@@ -175,7 +187,7 @@ export function registerDataIpc(): void {
     upsertManualNav(getDb(), input)
   })
 
-  // 启动自动抓取的最近状态（成功静默更新、失败不阻塞启动）
+  // 最近一次抓取状态（手动与启动自动抓取共用，进行中带进度快照）
   ipcMain.handle('nav:fetch-status', (): FetchStatus => getFetchStatus())
 
   // ---------- 概览页：卡片/持仓明细/三桶配置对比 + 目标编辑 ----------

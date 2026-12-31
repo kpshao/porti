@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NAV_SOURCE_LABEL } from '../../../engine'
 import type { NavPoint } from '../../../engine'
-import type { FetchStatus, NavData } from '../../../main/navTypes'
+import type { FetchStatus, NavData, NavFetchProgress } from '../../../main/navTypes'
 import { formatNav } from '../utils/format'
 import { ipcErrorMessage } from '../utils/ipc'
 
@@ -11,15 +11,6 @@ const SOURCE_TAG_CLASS: Record<NavPoint['source'], string> = {
   manual: 'tag tag-source-manual'
 }
 
-/** 启动自动抓取状态轮询间隔（毫秒） */
-const STATUS_POLL_INTERVAL_MS = 3000
-
-/**
- * 最多轮询次数：启动自动抓取耗时 ≈ 1 次批量最新净值请求 + N 只疑似缺口基金各 1 次历史请求
- * （均按 8s 超时 + 300ms 间隔串行）；150 次 × 3s = 450s，覆盖约 50 只基金全部超时的最坏情况。
- */
-const STATUS_POLL_MAX_ATTEMPTS = 150
-
 /** 本地时区今日 YYYY-MM-DD（手动补录默认日期） */
 function todayString(): string {
   const d = new Date()
@@ -27,10 +18,54 @@ function todayString(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/** 进度阶段文案（不区分触发来源；确定态的填充与文案同为 i/N） */
+function progressText(progress: NavFetchProgress): string {
+  if (progress.phase === 'latest') return '正在抓取最新净值…'
+  return `正在补齐缺失净值 ${progress.i}/${progress.total}：${progress.fundCode} ${progress.fundName}`
+}
+
+/** 净值管理页内的抓取进度横幅：阶段 1 不确定态（减少动态效果时静止），阶段 2 确定态 i/N */
+function NavProgressBanner({ progress }: { progress: NavFetchProgress }): React.JSX.Element {
+  const text = progressText(progress)
+  const backfill = progress.phase === 'backfill' ? progress : null
+  return (
+    <div className="banner banner-info nav-progress">
+      <div className="nav-progress-text">{text}</div>
+      <div
+        className={backfill === null ? 'progress-track nav-progress-indeterminate' : 'progress-track'}
+        role="progressbar"
+        aria-label={backfill === null ? text : '正在补齐缺失净值'}
+        aria-valuemin={backfill === null ? undefined : 0}
+        aria-valuemax={backfill?.total}
+        aria-valuenow={backfill?.i}
+      >
+        <div
+          className="progress-fill"
+          style={backfill === null ? undefined : { width: `${(backfill.i / backfill.total) * 100}%` }}
+        />
+      </div>
+    </div>
+  )
+}
+
+/** 本地立即进入 running 的状态（主进程随后推送进度与终态事件） */
+function runningStatus(progress: NavFetchProgress): FetchStatus {
+  return {
+    state: 'running',
+    message: '正在抓取并补齐净值…',
+    finishedAt: null,
+    progress
+  }
+}
+
 export default function NavHistory(): React.JSX.Element {
   const [data, setData] = useState<NavData | null>(null)
   const [fundFilter, setFundFilter] = useState<string>('all')
+  // 抓取状态唯一来源：进度事件更新其 progress 字段、终态事件替换整个状态、快照直接设置
   const [fetchStatus, setFetchStatus] = useState<FetchStatus | null>(null)
+  // 当前 failed 是否来自手动抓取：手动失败后补录清掉 error 时不应误显示启动自动抓取失败横幅
+  const [failedManually, setFailedManually] = useState(false)
+  const manualFetchPending = useRef(false)
   const [busy, setBusy] = useState<'fetching' | 'saving' | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -46,36 +81,60 @@ export default function NavHistory(): React.JSX.Element {
 
   useEffect(() => {
     reload()
-    // 启动自动抓取仍在进行时轮询状态，结束后刷新数据
-    const pollStatus = (attemptsLeft: number): void => {
-      window.api
-        .navFetchStatus()
-        .then((status) => {
-          setFetchStatus(status)
-          if (status.state === 'running' && attemptsLeft > 0) {
-            setTimeout(() => pollStatus(attemptsLeft - 1), STATUS_POLL_INTERVAL_MS)
-          } else if (status.state !== 'running') {
-            reload()
-          }
-        })
-        .catch(() => {})
+    // 先订阅进度事件再读抓取状态快照：避免启动自动抓取在两者之间结束而漏掉终态事件
+    const unsubscribe = window.api.navOnFetchEvent((event) => {
+      if (event.type === 'progress') {
+        setFetchStatus((prev) =>
+          prev !== null && prev.state === 'running'
+            ? { ...prev, progress: event.progress }
+            : runningStatus(event.progress)
+        )
+        setFailedManually(false)
+        return
+      }
+      // 终态事件：替换状态并刷新列表（进度由状态派生，随之收起）；启动自动抓取没有 Promise，靠它收尾
+      const manualRun = manualFetchPending.current
+      manualFetchPending.current = false
+      setFetchStatus(event.status)
+      setFailedManually(manualRun && event.status.state === 'failed')
+      reload()
+    })
+    let cancelled = false
+    window.api
+      .navFetchStatus()
+      .then((status) => {
+        if (cancelled) return
+        setFetchStatus(status)
+        setFailedManually(false)
+        if (status.state !== 'running') reload()
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unsubscribe()
     }
-    pollStatus(STATUS_POLL_MAX_ATTEMPTS)
   }, [])
 
   const doFetch = async (): Promise<void> => {
+    manualFetchPending.current = true
     setBusy('fetching')
     setError(null)
     setMessage(null)
+    setFailedManually(false)
+    // 立即显示进度横幅；单飞复用进行中的抓取时保留已有进度，不退回阶段 1
+    setFetchStatus((prev) =>
+      prev !== null && prev.state === 'running' && prev.progress !== null
+        ? prev
+        : runningStatus({ phase: 'latest' })
+    )
     try {
       const result = await window.api.navFetch()
       setMessage(result.message)
     } catch (e) {
       setError(ipcErrorMessage(e))
+      setFailedManually(true)
     } finally {
-      setFetchStatus(await window.api.navFetchStatus())
       setBusy(null)
-      reload()
     }
   }
 
@@ -117,6 +176,9 @@ export default function NavHistory(): React.JSX.Element {
     .sort((a, b) => (a.date < b.date ? 1 : -1))
 
   const selectedFund = form.fundCode === '' ? (funds[0]?.code ?? '') : form.fundCode
+  const progress = fetchStatus?.state === 'running' ? fetchStatus.progress : null
+  // 抓取进行中：本地忙碌或状态为 running
+  const fetching = busy === 'fetching' || fetchStatus?.state === 'running'
 
   return (
     <section className="page">
@@ -126,29 +188,34 @@ export default function NavHistory(): React.JSX.Element {
           <button
             className="btn btn-primary"
             onClick={doFetch}
-            disabled={busy !== null || funds.length === 0}
+            disabled={busy !== null || fetching || funds.length === 0}
             title={funds.length === 0 ? '暂无基金，请先在交易流水页导入或新建基金' : undefined}
           >
-            {busy === 'fetching' ? '抓取中…' : '抓取并补齐净值'}
+            {fetching ? '抓取中…' : '抓取并补齐净值'}
           </button>
         </div>
       </div>
 
       {error !== null && <div className="banner banner-error">{error}</div>}
 
-      {/* 启动自动抓取状态：成功静默更新（仅小字提示），失败给出横幅提示（不阻塞启动） */}
-      {fetchStatus !== null && fetchStatus.state === 'failed' && (
-        <div className="banner banner-error">
-          启动自动抓取失败：{fetchStatus.message}。可点击「抓取并补齐净值」重试，或手动补录。
-        </div>
-      )}
-      {fetchStatus !== null && fetchStatus.state === 'running' && (
-        <div className="banner banner-info">正在自动抓取并补齐净值…</div>
-      )}
+      {/* 抓取进行中：页内进度横幅 */}
+      {progress !== null && <NavProgressBanner progress={progress} />}
+
+      {/* 启动自动抓取失败横幅（手动抓取的失败归 error 横幅）；抓取进行中不展示旧结果 */}
+      {fetchStatus !== null &&
+        fetchStatus.state === 'failed' &&
+        !failedManually &&
+        error === null &&
+        !fetching && (
+          <div className="banner banner-error">
+            启动自动抓取失败：{fetchStatus.message}。可点击「抓取并补齐净值」重试，或手动补录。
+          </div>
+        )}
       {message !== null && <div className="banner banner-success">{message}</div>}
       {fetchStatus !== null &&
         fetchStatus.state === 'ok' &&
         message === null &&
+        !fetching &&
         !fetchStatus.message.includes('暂无基金') && (
           <p className="muted">{fetchStatus.message}</p>
         )}
