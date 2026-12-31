@@ -8,6 +8,12 @@ export interface NavQuote {
   nav: number // 单位净值
 }
 
+/** 一条历史净值（来源为东财移动端历史净值接口，属单只基金查询结果） */
+export interface NavHistoryPoint {
+  date: string // 净值日期 YYYY-MM-DD
+  nav: number // 单位净值
+}
+
 /** 可注入的 HTTP GET：返回响应体文本；超时/网络错误以 reject 表达（mock 接缝） */
 export type HttpGet = (url: string, timeoutMs: number) => Promise<string>
 
