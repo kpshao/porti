@@ -8,7 +8,7 @@ import type {
   TransactionInput
 } from '../engine'
 import type { CommitPayload, ImportOutcome, ParseResult, TxData } from '../importer/types'
-import type { FetchStatus, NavData, NavFetchResult, NavInput } from '../main/navTypes'
+import type { FetchStatus, NavData, NavFetchEvent, NavFetchResult, NavInput } from '../main/navTypes'
 import type { MigrationMeta } from '../main/migrationService'
 import type {
   EquityFetchEvent,
@@ -66,6 +66,12 @@ const api = {
   navFetch: (): Promise<NavFetchResult> => ipcRenderer.invoke('nav:fetch'),
   navPut: (input: NavInput): Promise<void> => ipcRenderer.invoke('nav:put', input),
   navFetchStatus: (): Promise<FetchStatus> => ipcRenderer.invoke('nav:fetch-status'),
+  navOnFetchEvent: (callback: (event: NavFetchEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, event: NavFetchEvent): void =>
+      callback(event)
+    ipcRenderer.on('nav:fetch-event', listener)
+    return () => ipcRenderer.removeListener('nav:fetch-event', listener)
+  },
   overviewData: (): Promise<OverviewData> => ipcRenderer.invoke('overview:data'),
   targetSaveBuckets: (targets: BucketTarget[]): Promise<void> =>
     ipcRenderer.invoke('target:save-buckets', targets),

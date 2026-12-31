@@ -52,8 +52,13 @@ import type {
   FundConfigData
 } from './fundConfigTypes'
 import { createEquityFetchService } from './equityFetchService'
-import { getFetchStatus, runNavFetch, upsertManualNav } from './navService'
-import type { FetchStatus, NavData, NavFetchResult, NavInput } from './navTypes'
+import {
+  getFetchStatus,
+  runNavFetch,
+  subscribeNavFetchEvents,
+  upsertManualNav
+} from './navService'
+import type { FetchStatus, NavData, NavFetchEvent, NavFetchResult, NavInput } from './navTypes'
 import { loadBucketTargets, saveBucketTargets } from './targetService'
 import type { OverviewData } from './overviewTypes'
 import type { StatsData } from './statsTypes'
@@ -161,6 +166,13 @@ export function registerDataIpc(): void {
   })
 
   // ---------- 净值管理页：历史数据 + 抓取并补齐净值 + 手动补录 + 启动抓取状态 ----------
+
+  // 抓取并补齐净值：进度与终态事件广播给所有窗口（启动自动抓取与手动抓取共用同一事件源）
+  subscribeNavFetchEvents((event: NavFetchEvent) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('nav:fetch-event', event)
+    }
+  })
 
   ipcMain.handle('nav:data', (): NavData => {
     const db = getDb()
