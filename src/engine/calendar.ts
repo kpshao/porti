@@ -18,7 +18,7 @@ export interface CalendarFundProfit {
 
 export interface CalendarDay {
   date: string
-  profit: number | null // 首个数据日无基准为 null
+  profit: number | null // 无基准口径见 CONTEXT.md「数据日」
   fundProfits: CalendarFundProfit[] // 按基金代码升序，含 0 贡献；首日为空
 }
 
@@ -45,11 +45,8 @@ export interface CalendarPeriodDetail {
 const EMPTY_BASIS: CostBasisState = { shares: 0, costBasis: 0, realizedGain: 0, cashDividends: 0 }
 
 /**
- * 收益日历数据（全部基金口径）：
- * - 数据日：净值日期 ∪ 流水日期中，至少一只截至当日份额 > 0 的基金有新净值，或当日有流水；
- * - 单基金当日累计盈亏 = 当日持有市值 − 持仓成本 + 已实现盈亏（与收益统计页同口径，
- *   成本基础由 applyCostBasis 按 date, id 推进，最新净值沿用 latestNavAsOf）；
- * - 日收益 = 数据日组合累计盈亏 − 上一数据日组合累计盈亏，首日无基准为 null。
+ * 收益日历数据（全部基金口径；数据日与日收益口径见文件头）。
+ * 成本基础与最新净值沿用 applyCostBasis、latestNavAsOf。
  * 无任何净值记录时返回空 days 与空 transactions。
  */
 export function computeCalendarData(
@@ -133,21 +130,6 @@ export function computeCalendarData(
   }
 }
 
-/** CalendarTransaction 只需 date、id 即可复用 byDateThenId 的时序约定。 */
-function asSortableRow(t: CalendarTransaction): TransactionRow {
-  return {
-    id: t.id,
-    date: t.date,
-    type: t.type,
-    fundCode: t.fundCode,
-    amount: t.amount,
-    shares: null,
-    nav: null,
-    fee: null,
-    note: null
-  }
-}
-
 /**
  * 区间（日 / 自然周 / 自然月，端点包含）收益明细，日/周/月块与明细区的唯一聚合入口：
  * - 区间内无数据日返回 null；
@@ -180,7 +162,7 @@ export function summarizeCalendarPeriod(
 
   const periodTransactions = transactions
     .filter((t) => t.date >= startDate && t.date <= endDate)
-    .sort((a, b) => byDateThenId(asSortableRow(a), asSortableRow(b)))
+    .sort(byDateThenId)
 
   return {
     profit: definedDays === 0 ? null : profit,

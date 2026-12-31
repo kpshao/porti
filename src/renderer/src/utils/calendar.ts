@@ -2,7 +2,12 @@
 // 领域口径见 CONTEXT.md「收益日历」「数据日」；块收益与明细统一经引擎
 // summarizeCalendarPeriod 聚合，本模块不重复实现聚合公式。
 
-import type { CalendarData, CalendarDay, CalendarPeriodDetail } from '../../../engine'
+import type {
+  CalendarData,
+  CalendarDay,
+  CalendarFundProfit,
+  CalendarPeriodDetail
+} from '../../../engine'
 import { summarizeCalendarPeriod } from '../../../engine'
 import { formatMoney } from './format'
 
@@ -21,7 +26,6 @@ export interface CalendarState {
 
 export interface CalendarBlock {
   key: string
-  granularity: CalendarGranularity
   startDate: string
   endDate: string
   /** 块内标签：日 = 日期数字；周 = 周一 MM/DD；月 = 「M月」 */
@@ -29,12 +33,10 @@ export interface CalendarBlock {
   /** 日期 / 区间文本（明细标题与 tooltip 共用）：日 YYYY-MM-DD；周完整范围；月 YYYY年M月 */
   rangeText: string
   detail: CalendarPeriodDetail | null
-  profit: number | null
   /** 块内显示文本：无数据块为空串（留白）；首日无基准为「—」；其余为缩略带符号金额 */
   profitText: string
   /** 悬停文本：完整带符号金额（两位小数、不缩略）+ 日期 / 区间范围 */
   tooltip: string
-  hasTransactions: boolean
   isToday: boolean
   tier: ProfitTier
 }
@@ -126,6 +128,19 @@ export function profitTier(profit: number | null, maxAbs: number | null): Profit
   return 4
 }
 
+/** 明细区基金贡献：0 贡献不列；按 |金额| 降序、同值按基金代码升序。 */
+export function rankContributions(
+  fundProfits: readonly CalendarFundProfit[]
+): CalendarFundProfit[] {
+  return fundProfits
+    .filter((f) => f.profit !== 0)
+    .sort(
+      (a, b) =>
+        Math.abs(b.profit) - Math.abs(a.profit) ||
+        (a.fundCode < b.fundCode ? -1 : a.fundCode > b.fundCode ? 1 : 0)
+    )
+}
+
 // ---------- 日期计算（纯字符串 + UTC 算术，避免本地时区偏移） ----------
 
 const DAY_MS = 86_400_000
@@ -213,7 +228,6 @@ function monthGrid(year: number, month: number): (string | null)[][] {
 
 interface BlockSpec {
   key: string
-  granularity: CalendarGranularity
   startDate: string
   endDate: string
   label: string
@@ -223,7 +237,6 @@ interface BlockSpec {
 function daySpec(date: string): BlockSpec {
   return {
     key: dayKey(date),
-    granularity: 'day',
     startDate: date,
     endDate: date,
     label: String(dateParts(date).day),
@@ -253,7 +266,6 @@ function weekSpecs(isoYear: number): WeekSpec[] {
     const mondayParts = dateParts(monday)
     specs.push({
       key: weekKey(isoYear, week),
-      granularity: 'week',
       startDate: monday,
       endDate: sunday,
       label: `${pad2(mondayParts.month)}/${pad2(mondayParts.day)}`,
@@ -269,7 +281,6 @@ function monthSpecs(year: number): BlockSpec[] {
     const month = i + 1
     return {
       key: monthKey(year, month),
-      granularity: 'month',
       startDate: toDateString(year, month, 1),
       endDate: toDateString(year, month, daysInMonth(year, month)),
       label: `${month}月`,
@@ -281,25 +292,13 @@ function monthSpecs(year: number): BlockSpec[] {
 interface RawBlock {
   spec: BlockSpec
   detail: CalendarPeriodDetail | null
-  profit: number | null
-  hasTransactions: boolean
   isToday: boolean
 }
 
 function rawBlock(data: CalendarData, spec: BlockSpec, today: string): RawBlock {
-  const detail = summarizeCalendarPeriod(
-    data.days,
-    data.transactions,
-    spec.startDate,
-    spec.endDate
-  )
   return {
     spec,
-    detail,
-    profit: detail === null ? null : detail.profit,
-    hasTransactions: data.transactions.some(
-      (t) => t.date >= spec.startDate && t.date <= spec.endDate
-    ),
+    detail: summarizeCalendarPeriod(data.days, data.transactions, spec.startDate, spec.endDate),
     isToday: spec.startDate <= today && today <= spec.endDate
   }
 }
@@ -316,10 +315,10 @@ function viewStats(raws: readonly RawBlock[]): {
   for (const raw of raws) {
     if (raw.detail === null) continue
     hasData = true
-    if (raw.profit === null) continue
+    if (raw.detail.profit === null) continue
     defined++
-    total += raw.profit
-    maxAbs = Math.max(maxAbs, Math.abs(raw.profit))
+    total += raw.detail.profit
+    maxAbs = Math.max(maxAbs, Math.abs(raw.detail.profit))
   }
   return {
     hasData,
@@ -329,21 +328,19 @@ function viewStats(raws: readonly RawBlock[]): {
 }
 
 function toBlock(raw: RawBlock, maxAbs: number | null): CalendarBlock {
-  const { spec } = raw
+  const { spec, detail } = raw
+  const profit = detail === null ? null : detail.profit
   return {
     key: spec.key,
-    granularity: spec.granularity,
     startDate: spec.startDate,
     endDate: spec.endDate,
     label: spec.label,
     rangeText: spec.rangeText,
-    detail: raw.detail,
-    profit: raw.profit,
-    profitText: raw.detail === null ? '' : formatProfitShort(raw.profit),
-    tooltip: `${spec.rangeText} · ${formatSignedMoney(raw.profit)}`,
-    hasTransactions: raw.hasTransactions,
+    detail,
+    profitText: detail === null ? '' : formatProfitShort(profit),
+    tooltip: `${spec.rangeText} · ${formatSignedMoney(profit)}`,
     isToday: raw.isToday,
-    tier: profitTier(raw.profit, maxAbs)
+    tier: profitTier(profit, maxAbs)
   }
 }
 
@@ -428,6 +425,67 @@ function buildMonthView(data: CalendarData, state: CalendarState, today: string)
   }
 }
 
+interface GranularityOps {
+  /** 当前周期的全部块规格（含无数据块），按展示顺序 */
+  specs(state: CalendarState): BlockSpec[]
+  /** 日期 → 包含该日期的周期状态，并选中对应块 */
+  stateForDate(date: string): CalendarState
+  /** 构建当前周期视图；today 用于今天标记 */
+  buildView(data: CalendarData, state: CalendarState, today: string): CalendarView
+  /** 翻到相邻周期（日翻月、周/月翻年），保留其余字段 */
+  step(state: CalendarState, delta: -1 | 1): CalendarState
+}
+
+function daySpecs(state: CalendarState): BlockSpec[] {
+  return monthGrid(state.year, state.month)
+    .flat()
+    .filter((date): date is string => date !== null)
+    .map(daySpec)
+}
+
+/** 三种粒度的唯一分派表：块规格、周期映射、翻页与视图构建均按 granularity 查此表。 */
+const GRANULARITY_OPS: Record<CalendarGranularity, GranularityOps> = {
+  day: {
+    specs: daySpecs,
+    stateForDate: (date) => {
+      const { year, month } = dateParts(date)
+      return { granularity: 'day', year, month, selectedKey: dayKey(date) }
+    },
+    buildView: buildDayView,
+    step: (state, delta) => {
+      const totalMonths = state.year * 12 + (state.month - 1) + delta
+      return {
+        ...state,
+        year: Math.floor(totalMonths / 12),
+        month: ((totalMonths % 12) + 12) % 12 + 1
+      }
+    }
+  },
+  week: {
+    specs: (state) => weekSpecs(state.year),
+    stateForDate: (date) => {
+      const info = isoWeekOf(date)
+      return {
+        granularity: 'week',
+        year: info.year,
+        month: dateParts(date).month,
+        selectedKey: weekKey(info.year, info.week)
+      }
+    },
+    buildView: buildWeekView,
+    step: (state, delta) => ({ ...state, year: state.year + delta })
+  },
+  month: {
+    specs: (state) => monthSpecs(state.year),
+    stateForDate: (date) => {
+      const { year, month } = dateParts(date)
+      return { granularity: 'month', year, month, selectedKey: monthKey(year, month) }
+    },
+    buildView: buildMonthView,
+    step: (state, delta) => ({ ...state, year: state.year + delta })
+  }
+}
+
 /**
  * 构建当前视图（日 = 自然月月历；周 = ISO 周年 12 个月分区；月 = 自然年 12 个月）。
  * today 为本地日期 YYYY-MM-DD，用于标记今天所在块；不在视图内时不标记。
@@ -437,22 +495,13 @@ export function buildCalendarView(
   state: CalendarState,
   today: string
 ): CalendarView {
-  if (state.granularity === 'day') return buildDayView(data, state, today)
-  if (state.granularity === 'week') return buildWeekView(data, state, today)
-  return buildMonthView(data, state, today)
+  return GRANULARITY_OPS[state.granularity].buildView(data, state, today)
 }
 
 // ---------- 选中态迁移 ----------
 
 function specsForState(state: CalendarState): BlockSpec[] {
-  if (state.granularity === 'day') {
-    return monthGrid(state.year, state.month)
-      .flat()
-      .filter((date): date is string => date !== null)
-      .map(daySpec)
-  }
-  if (state.granularity === 'week') return weekSpecs(state.year)
-  return monthSpecs(state.year)
+  return GRANULARITY_OPS[state.granularity].specs(state)
 }
 
 function hasDataDayInRange(
@@ -480,15 +529,7 @@ function latestDataDate(data: CalendarData): string | null {
 }
 
 function stateForDate(granularity: CalendarGranularity, date: string): CalendarState {
-  const { year, month } = dateParts(date)
-  if (granularity === 'day') {
-    return { granularity, year, month, selectedKey: dayKey(date) }
-  }
-  if (granularity === 'week') {
-    const info = isoWeekOf(date)
-    return { granularity, year: info.year, month, selectedKey: weekKey(info.year, info.week) }
-  }
-  return { granularity, year, month, selectedKey: monthKey(year, month) }
+  return GRANULARITY_OPS[granularity].stateForDate(date)
 }
 
 /**
@@ -535,15 +576,7 @@ export function turnCalendarPage(
   data: CalendarData,
   delta: -1 | 1
 ): CalendarState {
-  let next: CalendarState
-  if (state.granularity === 'day') {
-    const totalMonths = state.year * 12 + (state.month - 1) + delta
-    const year = Math.floor(totalMonths / 12)
-    const month = ((totalMonths % 12) + 12) % 12 + 1
-    next = { ...state, year, month }
-  } else {
-    next = { ...state, year: state.year + delta }
-  }
+  const next = GRANULARITY_OPS[state.granularity].step(state, delta)
   if (state.selectedKey === null) return next
   const specs = specsForState(next)
   if (specs.some((s) => s.key === state.selectedKey)) return next

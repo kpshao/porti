@@ -7,15 +7,18 @@ import {
   formatSignedMoney,
   goToLatest,
   initialCalendarState,
+  rankContributions,
   switchCalendarGranularity,
   turnCalendarPage,
   type CalendarBlock,
   type CalendarGranularity,
   type CalendarState,
+  type CalendarView,
   type DayCalendarView,
   type MonthCalendarView,
   type WeekCalendarView
 } from '../utils/calendar'
+import { todayString } from '../utils/date'
 import { formatMoney } from '../utils/format'
 import { ipcErrorMessage } from '../utils/ipc'
 
@@ -27,23 +30,18 @@ const GRANULARITIES: ReadonlyArray<{ key: CalendarGranularity; label: string }> 
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
-/** 本地时区今日 YYYY-MM-DD（与净值管理页同口径） */
-function todayString(): string {
-  const d = new Date()
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
 /** 正红负绿；0 与无定义（「—」）中性不着色 */
 function profitClass(profit: number | null): string {
   if (profit === null || profit === 0) return ''
   return profit > 0 ? 'positive' : 'negative'
 }
 
-/** 底色档位类名：tier 0 不着色；正收益红色系、负收益绿色系由浅到深（样式见 styles.css） */
+/** 底色档位类名：tier 0 不着色（profitTier 已保证 0 / 无定义为 0 档）；正收益红色系、负收益绿色系由浅到深（样式见 styles.css） */
 function tierClass(block: CalendarBlock): string {
-  if (block.tier === 0 || block.profit === null || block.profit === 0) return ''
-  return block.profit > 0 ? `calendar-tier-up-${block.tier}` : `calendar-tier-down-${block.tier}`
+  if (block.tier === 0) return ''
+  return profitClass(block.detail?.profit ?? null) === 'positive'
+    ? `calendar-tier-up-${block.tier}`
+    : `calendar-tier-down-${block.tier}`
 }
 
 function blockClass(block: CalendarBlock, base: string, selected: boolean): string {
@@ -64,6 +62,7 @@ interface ProfitBlockProps {
 
 /** 有数据块：可点击；标签 + 缩略金额 + 流水圆点；title 为完整金额与日期/范围 */
 function ProfitBlock({ block, base, selected, onSelect }: ProfitBlockProps): React.JSX.Element {
+  const hasTransactions = block.detail !== null && block.detail.transactions.length > 0
   return (
     <button
       type="button"
@@ -73,13 +72,15 @@ function ProfitBlock({ block, base, selected, onSelect }: ProfitBlockProps): Rea
       data-tier={block.tier}
       data-selected={selected ? 'true' : 'false'}
       data-today={block.isToday ? 'true' : 'false'}
-      data-transactions={block.hasTransactions ? 'true' : 'false'}
+      data-transactions={hasTransactions ? 'true' : 'false'}
       title={block.tooltip}
       onClick={() => onSelect(block.key)}
     >
       <span className="calendar-block-label">{block.label}</span>
-      <span className={`calendar-amount ${profitClass(block.profit)}`}>{block.profitText}</span>
-      {block.hasTransactions && <span className="calendar-dot" aria-hidden="true" />}
+      <span className={`calendar-amount ${profitClass(block.detail?.profit ?? null)}`}>
+        {block.profitText}
+      </span>
+      {hasTransactions && <span className="calendar-dot" aria-hidden="true" />}
     </button>
   )
 }
@@ -216,6 +217,26 @@ function MonthYearView({
   )
 }
 
+/** 按视图粒度分派到对应网格组件（React 渲染层的唯一粒度分派点） */
+function CalendarGrid({
+  view,
+  selectedKey,
+  onSelect
+}: {
+  view: CalendarView
+  selectedKey: string | null
+  onSelect: (key: string) => void
+}): React.JSX.Element {
+  switch (view.granularity) {
+    case 'day':
+      return <DayGridView view={view} selectedKey={selectedKey} onSelect={onSelect} />
+    case 'week':
+      return <WeekYearView view={view} selectedKey={selectedKey} onSelect={onSelect} />
+    case 'month':
+      return <MonthYearView view={view} selectedKey={selectedKey} onSelect={onSelect} />
+  }
+}
+
 /** 日历下方常驻明细区：期间总收益、逐只基金贡献、期间流水；基金行纯展示不可点击 */
 function CalendarDetail({ block }: { block: CalendarBlock | null }): React.JSX.Element {
   if (block === null || block.detail === null) {
@@ -226,14 +247,7 @@ function CalendarDetail({ block }: { block: CalendarBlock | null }): React.JSX.E
     )
   }
   const { detail } = block
-  // 基金贡献：0 贡献不列；按 |金额| 降序、同值按基金代码升序
-  const contributions = [...detail.fundProfits]
-    .filter((f) => f.profit !== 0)
-    .sort(
-      (a, b) =>
-        Math.abs(b.profit) - Math.abs(a.profit) ||
-        (a.fundCode < b.fundCode ? -1 : a.fundCode > b.fundCode ? 1 : 0)
-    )
+  const contributions = rankContributions(detail.fundProfits)
 
   return (
     <div className="card calendar-detail">
@@ -431,12 +445,8 @@ export default function ProfitCalendar(): React.JSX.Element {
             </div>
             {!view.hasData ? (
               <p className="placeholder calendar-empty">该周期暂无净值数据</p>
-            ) : view.granularity === 'day' ? (
-              <DayGridView view={view} selectedKey={state.selectedKey} onSelect={selectBlock} />
-            ) : view.granularity === 'week' ? (
-              <WeekYearView view={view} selectedKey={state.selectedKey} onSelect={selectBlock} />
             ) : (
-              <MonthYearView view={view} selectedKey={state.selectedKey} onSelect={selectBlock} />
+              <CalendarGrid view={view} selectedKey={state.selectedKey} onSelect={selectBlock} />
             )}
           </div>
 

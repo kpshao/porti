@@ -95,10 +95,11 @@ export function applyCostBasis(state: CostBasisState, t: Transaction): CostBasis
 }
 
 /** 流水时序：按 (date, id) 升序——库内查询 ORDER BY date, id 同规则，全代码库的时序约定
- *  只此一处定义。未入库的流水没有 id（调用方按库内次序传入），退化为按日期稳定排序。 */
+ *  只此一处定义。任意带 date、id 的行（流水、日历流水等）均可复用。
+ *  未入库的流水没有 id（调用方按库内次序传入），退化为按日期稳定排序。 */
 export function byDateThenId(
-  a: Transaction & { id?: number },
-  b: Transaction & { id?: number }
+  a: { date: string; id?: number },
+  b: { date: string; id?: number }
 ): number {
   if (a.date !== b.date) return a.date < b.date ? -1 : 1
   return (a.id ?? 0) - (b.id ?? 0)

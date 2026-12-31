@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { CalendarData, CalendarDay, CalendarTransaction } from '../../../engine'
+import type {
+  CalendarData,
+  CalendarDay,
+  CalendarFundProfit,
+  CalendarTransaction
+} from '../../../engine'
 import {
   buildCalendarView,
   clickCalendarBlock,
@@ -8,6 +13,7 @@ import {
   goToLatest,
   initialCalendarState,
   profitTier,
+  rankContributions,
   switchCalendarGranularity,
   turnCalendarPage,
   type CalendarDayCell,
@@ -87,6 +93,35 @@ describe('formatProfitShort — 块内缩略金额', () => {
     expect(formatProfitShort(0)).toBe('0.00')
     expect(formatProfitShort(-0)).toBe('0.00')
     expect(formatProfitShort(null)).toBe('—')
+  })
+})
+
+describe('rankContributions — 明细贡献过滤与排序', () => {
+  const contribution = (fundCode: string, profit: number): CalendarFundProfit => ({
+    fundCode,
+    name: `虚构基金${fundCode}`,
+    profit
+  })
+
+  it('0 贡献不列；按 |金额| 降序、同值按基金代码升序', () => {
+    const ranked = rankContributions([
+      contribution('100003', 0),
+      contribution('100002', -50),
+      contribution('100001', 50),
+      contribution('100004', 200),
+      contribution('100000', -50)
+    ])
+    expect(ranked.map((f) => [f.fundCode, f.profit])).toEqual([
+      ['100004', 200],
+      ['100000', -50],
+      ['100001', 50],
+      ['100002', -50]
+    ])
+  })
+
+  it('空列表或全为 0 贡献时返回空数组', () => {
+    expect(rankContributions([])).toEqual([])
+    expect(rankContributions([contribution('100001', 0)])).toEqual([])
   })
 })
 
@@ -228,7 +263,6 @@ describe('buildCalendarView — 日粒度月历网格', () => {
 
     expect(cells.get('2026-11-02')!.block).toMatchObject({
       key: 'day:2026-11-02',
-      granularity: 'day',
       startDate: '2026-11-02',
       endDate: '2026-11-02',
       label: '2',
@@ -268,7 +302,6 @@ describe('buildCalendarView — 周粒度年视图（ISO 自然周）', () => {
     expect(view.blocks).toHaveLength(53)
     expect(view.blocks[0]).toMatchObject({
       key: 'week:2026-W01',
-      granularity: 'week',
       startDate: '2025-12-29',
       endDate: '2026-01-04',
       label: '12/29',
@@ -412,7 +445,6 @@ describe('buildCalendarView — 月粒度年视图（4×3，1 月到 12 月行�
       '12月'
     ])
     expect(view.blocks[0]).toMatchObject({
-      granularity: 'month',
       startDate: '2026-01-01',
       endDate: '2026-01-31',
       rangeText: '2026年1月'
@@ -479,7 +511,6 @@ describe('块收益与明细 — 统一经 summarizeCalendarPeriod 聚合', () =
     })
     expect(byKey.get('day:2026-01-02')!.profitText).toBe('+150.00')
     expect(byKey.get('day:2026-01-02')!.tooltip).toBe('2026-01-02 · +150.00')
-    expect(byKey.get('day:2026-01-02')!.hasTransactions).toBe(true)
     expect(byKey.get('day:2026-01-03')!.profitText).toBe('-30.00')
     // 01-04 有流水但不是数据日：当天没有块
     expect(cellsOf(view).get('2026-01-04')!.block).toBeNull()
@@ -500,19 +531,15 @@ describe('块收益与明细 — 统一经 summarizeCalendarPeriod 聚合', () =
     const w03 = byKey.get('week:2026-W03')!
 
     // W01（2025-12-29 ~ 2026-01-04）：首日 null 不计 + 01-02 150 + 01-03 -30 = 120
-    expect(w01.profit).toBe(120)
+    expect(w01.detail!.profit).toBe(120)
     expect(w01.profitText).toBe('+120.00')
-    expect(w01.hasTransactions).toBe(true)
     expect(w01.detail!.transactions.map((t) => t.id)).toEqual([1, 2, 3])
     // W02（2026-01-05 ~ 2026-01-11）：仅 01-05 +20
-    expect(w02.profit).toBe(20)
-    expect(w02.hasTransactions).toBe(true)
+    expect(w02.detail!.profit).toBe(20)
     expect(w02.detail!.transactions.map((t) => t.id)).toEqual([4])
-    // W03 无数据日：空白、不可点、无流水标记
+    // W03 无数据日：空白、不可点
     expect(w03.detail).toBeNull()
-    expect(w03.profit).toBeNull()
     expect(w03.profitText).toBe('')
-    expect(w03.hasTransactions).toBe(false)
     expect(w03.tooltip).toBe('2026-01-12 ~ 2026-01-18 · —')
     expect(view.hasData).toBe(true)
     // 全年：W01 120 + W02 20 + 2026-02-10 1000 = 1140
@@ -529,13 +556,11 @@ describe('块收益与明细 — 统一经 summarizeCalendarPeriod 聚合', () =
     const jan = view.blocks[0]
     const feb = view.blocks[1]
 
-    expect(jan.profit).toBe(140)
+    expect(jan.detail!.profit).toBe(140)
     expect(jan.detail!.transactions.map((t) => t.id)).toEqual([1, 2, 3, 4])
-    expect(jan.hasTransactions).toBe(true)
     expect(jan.profitText).toBe('+140.00')
-    expect(feb.profit).toBe(1000)
+    expect(feb.detail!.profit).toBe(1000)
     expect(feb.detail!.transactions.map((t) => t.id)).toEqual([5])
-    expect(feb.hasTransactions).toBe(true)
     expect(view.blocks[2].detail).toBeNull()
     expect(view.blocks[2].profitText).toBe('')
     expect(view.total).toBe(1140)
@@ -548,7 +573,7 @@ describe('块收益与明细 — 统一经 summarizeCalendarPeriod 聚合', () =
       { granularity: 'week', year: 2026, month: 1, selectedKey: null },
       '2026-12-31'
     )
-    expect(y2026.blocks[0].profit).toBe(120)
+    expect(y2026.blocks[0].detail!.profit).toBe(120)
 
     const y2025 = weekView(
       data,
@@ -570,24 +595,26 @@ describe('块收益与明细 — 统一经 summarizeCalendarPeriod 聚合', () =
       { granularity: 'day', year: 2026, month: 1, selectedKey: null },
       '2026-12-31'
     ).blocks
-    expect(dayBlocks.find((b) => b.key === 'day:2026-01-02')!.hasTransactions).toBe(true)
-    expect(dayBlocks.find((b) => b.key === 'day:2026-01-03')!.hasTransactions).toBe(false)
+    const idsOf = (block: { detail: { transactions: CalendarTransaction[] } | null }): number[] =>
+      block.detail === null ? [] : block.detail.transactions.map((t) => t.id)
+    expect(idsOf(dayBlocks.find((b) => b.key === 'day:2026-01-02')!)).toEqual([1])
+    expect(idsOf(dayBlocks.find((b) => b.key === 'day:2026-01-03')!)).toEqual([])
 
     const weekBlocks = weekView(
       onlyDays,
       { granularity: 'week', year: 2026, month: 1, selectedKey: null },
       '2026-12-31'
     ).blocks
-    expect(weekBlocks.find((b) => b.key === 'week:2026-W01')!.hasTransactions).toBe(true)
-    expect(weekBlocks.find((b) => b.key === 'week:2026-W02')!.hasTransactions).toBe(false)
+    expect(idsOf(weekBlocks.find((b) => b.key === 'week:2026-W01')!)).toEqual([1])
+    expect(idsOf(weekBlocks.find((b) => b.key === 'week:2026-W02')!)).toEqual([])
 
     const monthBlocks = monthView(
       onlyDays,
       { granularity: 'month', year: 2026, month: 1, selectedKey: null },
       '2026-12-31'
     ).blocks
-    expect(monthBlocks[0].hasTransactions).toBe(true)
-    expect(monthBlocks[1].hasTransactions).toBe(false)
+    expect(idsOf(monthBlocks[0])).toEqual([1])
+    expect(idsOf(monthBlocks[1])).toEqual([])
   })
 })
 
@@ -602,7 +629,7 @@ describe('周期合计、底色最大值与分档', () => {
     expect(firstDayOnly.hasData).toBe(true)
     expect(firstDayOnly.total).toBeNull()
     expect(firstDayOnly.maxAbs).toBeNull()
-    expect(firstBlock.profit).toBeNull()
+    expect(firstBlock.detail!.profit).toBeNull()
     expect(firstBlock.profitText).toBe('—')
     expect(firstBlock.tooltip).toBe('2026-01-01 · —')
     expect(firstBlock.tier).toBe(0)
@@ -717,9 +744,9 @@ describe('周期合计、底色最大值与分档', () => {
       '2026-12-31'
     )
     expect(year.maxAbs).toBe(1000)
-    expect(year.blocks[0].profit).toBe(60)
+    expect(year.blocks[0].detail!.profit).toBe(60)
     expect(year.blocks[0].tier).toBe(1)
-    expect(year.blocks[2].profit).toBe(1000)
+    expect(year.blocks[2].detail!.profit).toBe(1000)
     expect(year.blocks[2].tier).toBe(4)
     expect(year.total).toBe(1060)
   })
