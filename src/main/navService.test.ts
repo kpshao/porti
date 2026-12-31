@@ -184,23 +184,16 @@ function makeHttpGet(
   return { httpGet, urls }
 }
 
-function seedBuy(db: Database.Database, fundCode: string, date: string, shares = 100): void {
+function seedTrade(
+  db: Database.Database,
+  type: '买入' | '卖出',
+  fundCode: string,
+  date: string,
+  shares = 100
+): void {
   createTransaction(db, {
     date,
-    type: '买入',
-    fundCode,
-    amount: shares,
-    shares,
-    nav: null,
-    fee: null,
-    note: null
-  })
-}
-
-function seedSell(db: Database.Database, fundCode: string, date: string, shares = 100): void {
-  createTransaction(db, {
-    date,
-    type: '卖出',
+    type,
     fundCode,
     amount: shares,
     shares,
@@ -236,10 +229,10 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
     const db = freshDb()
     seedFunds(db)
     // 000001：8-31 买入、9-1 清仓 → 持有期仅 8-31；买入前与清仓当日/之后不补
-    seedBuy(db, '000001', '2026-08-31', 100)
-    seedSell(db, '000001', '2026-09-01', 100)
+    seedTrade(db, '买入', '000001', '2026-08-31', 100)
+    seedTrade(db, '卖出', '000001', '2026-09-01', 100)
     // 000002：8-03 买入（窗口开始前）→ 窗口边界 8-05 仍持有
-    seedBuy(db, '000002', '2026-08-03', 100)
+    seedTrade(db, '买入', '000002', '2026-08-03', 100)
 
     const { httpGet, urls } = makeHttpGet(
       latestBody(
@@ -301,7 +294,7 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
   it('已有记录（导入/手动/自动）不覆盖、来源保持，且不计入 backfilled 与 skipped', async () => {
     const db = freshDb()
     seedFunds(db)
-    seedBuy(db, '000001', '2026-08-31', 100)
+    seedTrade(db, '买入', '000001', '2026-08-31', 100)
     seedNav(db, '000001', '2026-09-01', 7.7, 'auto')
     seedNav(db, '000001', '2026-09-02', 8.8, 'manual')
     seedNav(db, '000001', '2026-09-03', 9.9, 'import')
@@ -337,9 +330,16 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
   it('窗口内持有工作日全部已有记录（仅周末缺失）时不发历史请求，也不写数据', async () => {
     const db = freshDb()
     seedFunds(db)
-    seedBuy(db, '000001', '2026-08-31', 100)
-    // 持有一周内全部工作日均有记录；周末 08-29 / 08-30 无记录（不视为缺口）
-    for (const date of ['2026-08-31', '2026-09-01', '2026-09-02', '2026-09-03', '2026-09-04']) {
+    // 周五买入 → 周末 08-29 / 08-30 在持有期内且无记录（周末不视为缺口）
+    seedTrade(db, '买入', '000001', '2026-08-28', 100)
+    for (const date of [
+      '2026-08-28',
+      '2026-08-31',
+      '2026-09-01',
+      '2026-09-02',
+      '2026-09-03',
+      '2026-09-04'
+    ]) {
       seedNav(db, '000001', date, 1.5, 'import')
     }
     const { httpGet, urls } = makeHttpGet(
@@ -362,13 +362,13 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
     expect(result.message).toContain('成功写入 0 条最新净值')
     expect(result.message).toContain('同日已有记录跳过 1 条')
     expect(result.message).not.toContain('补齐')
-    expect(selectNavPoints(db)).toHaveLength(5)
+    expect(selectNavPoints(db)).toHaveLength(6)
   })
 
   it('窗口内持有期存在缺失工作日时发一次历史请求，仅补缺失日', async () => {
     const db = freshDb()
     seedFunds(db)
-    seedBuy(db, '000001', '2026-08-31', 100)
+    seedTrade(db, '买入', '000001', '2026-08-31', 100)
     for (const date of ['2026-08-31', '2026-09-01', '2026-09-03', '2026-09-04']) {
       seedNav(db, '000001', date, 1.5, 'import')
     }
@@ -399,8 +399,8 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
   it('单只历史请求失败：其余基金继续补齐，最新净值照写；与「接口无数据」分别列出', async () => {
     const db = freshDb()
     seedFunds(db)
-    seedBuy(db, '000001', '2026-08-31', 100)
-    seedBuy(db, '000002', '2026-08-31', 100)
+    seedTrade(db, '买入', '000001', '2026-08-31', 100)
+    seedTrade(db, '买入', '000002', '2026-08-31', 100)
 
     // 000001：最新净值接口无数据，且历史补齐失败 → 两套字段都列出
     // 000002：最新净值成功，历史补齐成功
@@ -449,7 +449,7 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
   it('最新净值批量请求失败：仍抛错、状态置 failed，且不进入补齐', async () => {
     const db = freshDb()
     seedFunds(db)
-    seedBuy(db, '000001', '2026-08-31', 100)
+    seedTrade(db, '买入', '000001', '2026-08-31', 100)
     const urls: string[] = []
     const httpGet: HttpGet = async (url) => {
       urls.push(url)
@@ -470,7 +470,7 @@ describe('fetchAndSaveNavs — 净值补齐', () => {
   it('进行中状态消息反映正在抓取并补齐；完成后状态汇总包含补齐条数', async () => {
     const db = freshDb()
     seedFunds(db)
-    seedBuy(db, '000001', '2026-08-31', 100)
+    seedTrade(db, '买入', '000001', '2026-08-31', 100)
     let release!: (body: string) => void
     const pending = new Promise<string>((resolve) => {
       release = resolve

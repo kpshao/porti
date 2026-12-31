@@ -2,26 +2,27 @@
 
 import type Database from 'better-sqlite3'
 import { defaultHttpGet, fetchNavHistory, fetchNavQuotes } from '../fetcher/fetch'
+import { DEFAULT_REQUEST_INTERVAL_MS, defaultSleep } from '../fetcher/throttle'
+import type { Sleep } from '../fetcher/throttle'
 import type { HttpGet, NavHistoryPoint } from '../fetcher/types'
 import { daysBetween, isValidDateString, normalizeFundCode, sharesAsOf } from '../engine'
 import type { Fund, NavPoint, Transaction } from '../engine'
-import { todayString } from './date'
+import { addDays, isWeekday, todayString } from './date'
 import { selectFunds, selectNavPoints, selectTransactions } from './repo'
 import type { FetchStatus, NavFetchResult, NavInput } from './navTypes'
 import { ensureFundExists } from './transactionService'
 
-/** 净值补齐窗口天数：今天往前推 30 天，含今日与边界日（与「近1月」口径一致） */
+/**
+ * 净值补齐规则见 CONTEXT.md「净值补齐」：窗口为今天往前推 30 天（含今日与边界日），
+ * 天数口径与基金详情「近1月」一致，实际选取另排除今天之后的日期（见 isInBackfillWindow）。
+ */
 export const BACKFILL_WINDOW_DAYS = 30
-
-/** 历史净值请求间隔（沿用权益系数批量抓取的 300ms 先例） */
-export const NAV_HISTORY_INTERVAL_MS = 300
 
 /** fetchAndSaveNavs 的可注入选项（测试接缝：固定今天、请求间隔与等待） */
 export interface NavFetchOptions {
   today?: string // 默认本地今日，流程开始时取一次
-  intervalMs?: number // 默认 NAV_HISTORY_INTERVAL_MS
-  sleep?: (ms: number) => Promise<void> // 默认真实等待；测试注入空实现
-  timeoutMs?: number // 单次请求超时，默认接口常量
+  intervalMs?: number // 默认 DEFAULT_REQUEST_INTERVAL_MS
+  sleep?: Sleep // 默认真实等待；测试注入空实现
 }
 
 let lastFetchStatus: FetchStatus = { state: 'idle', message: '尚未尝试抓取', finishedAt: null }
@@ -53,39 +54,21 @@ export function upsertManualNav(db: Database.Database, input: NavInput): void {
   ).run(point.fundCode, point.date, point.nav, 'manual')
 }
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
-/** YYYY-MM-DD 按 UTC 日历日加减（不受本地时区与夏令时影响） */
-function addDays(date: string, delta: number): string {
-  const ms = Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) + delta * 86400000
-  const d = new Date(ms)
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
-}
-
-/** 周一至周五（周末无净值，不视为缺口） */
-function isWeekday(date: string): boolean {
-  const day = new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10))).getUTCDay()
-  return day >= 1 && day <= 5
-}
-
-/** 窗口口径：今天往前推 30 天，含今日与边界日（见 CONTEXT.md「净值补齐」） */
+/** 是否落在补齐窗口内；diff >= 0 排除今天之后的日期 */
 function isInBackfillWindow(date: string, today: string): boolean {
   const diff = daysBetween(date, today)
   return diff >= 0 && diff <= BACKFILL_WINDOW_DAYS
 }
 
-/** 窗口内该基金当日份额 > 0 的日期（沿用 sharesAsOf 的流水截断语义，含当日交易） */
-function heldDatesInWindow(
-  transactions: Transaction[],
-  fundCode: string,
-  today: string,
-  weekdaysOnly: boolean
-): string[] {
+/**
+ * 窗口内该基金份额 > 0 的周一至周五日期（周末无净值，不视为缺口）；
+ * 沿用 sharesAsOf 的流水截断语义，含当日交易。
+ */
+function heldWeekdaysInWindow(transactions: Transaction[], fundCode: string, today: string): string[] {
   const dates: string[] = []
   for (let back = 0; back <= BACKFILL_WINDOW_DAYS; back += 1) {
     const date = addDays(today, -back)
-    if (weekdaysOnly && !isWeekday(date)) continue
+    if (!isWeekday(date)) continue
     if (sharesAsOf(transactions, fundCode, date) <= 0) continue
     dates.push(date)
   }
@@ -97,16 +80,23 @@ interface BackfillOutcome {
   failedCodes: string[]
 }
 
+interface BackfillOptions {
+  today: string
+  intervalMs: number
+  sleep: Sleep
+}
+
 /**
- * 净值补齐：仅对窗口内持有工作日存在缺失的基金发起一次历史净值请求（顺序、按间隔节流），
- * 只写入窗口内、份额 > 0 且库内尚无记录的日期（INSERT OR IGNORE，来源 auto）。
- * 单只请求失败不回退、不中断，记录代码后继续下一只。
+ * 净值补齐（窗口、写入与来源规则见 CONTEXT.md「净值补齐」）：
+ * 仅对窗口内持有工作日存在缺口的基金顺序发起历史请求并节流；历史接口返回整页数据，
+ * 窗口与持有期过滤在客户端完成。单只请求失败不回退、不中断，记录代码后继续下一只。
  */
 async function backfillMissingNavs(
   db: Database.Database,
   funds: Fund[],
+  insertNav: Database.Statement<[string, string, number, string]>,
   httpGet: HttpGet,
-  options: { today: string; sleep: (ms: number) => Promise<void>; intervalMs: number; timeoutMs?: number }
+  options: BackfillOptions
 ): Promise<BackfillOutcome> {
   const transactions = selectTransactions(db)
   const existingDates = new Map<string, Set<string>>()
@@ -121,14 +111,11 @@ async function backfillMissingNavs(
 
   const gapFunds = funds.filter((fund) => {
     const existing = existingDates.get(fund.code)
-    return heldDatesInWindow(transactions, fund.code, options.today, true).some(
+    return heldWeekdaysInWindow(transactions, fund.code, options.today).some(
       (date) => existing === undefined || !existing.has(date)
     )
   })
 
-  const insert = db.prepare(
-    `INSERT OR IGNORE INTO nav_history (fund_code, date, nav, source) VALUES (?,?,?,?)`
-  )
   let backfilled = 0
   const failedCodes: string[] = []
   for (let i = 0; i < gapFunds.length; i += 1) {
@@ -136,7 +123,7 @@ async function backfillMissingNavs(
     const fund = gapFunds[i]
     let points: NavHistoryPoint[]
     try {
-      points = await fetchNavHistory(fund.code, httpGet, options.timeoutMs)
+      points = await fetchNavHistory(fund.code, httpGet)
     } catch {
       failedCodes.push(fund.code)
       continue
@@ -144,7 +131,7 @@ async function backfillMissingNavs(
     for (const point of points) {
       if (!isInBackfillWindow(point.date, options.today)) continue
       if (sharesAsOf(transactions, fund.code, point.date) <= 0) continue
-      const info = insert.run(fund.code, point.date, point.nav, 'auto')
+      const info = insertNav.run(fund.code, point.date, point.nav, 'auto')
       if (info.changes === 1) backfilled += 1
     }
   }
@@ -152,8 +139,7 @@ async function backfillMissingNavs(
 }
 
 /**
- * 一键抓取：先为库内全部基金拉取最新净值并写入（auto 来源），成功后对窗口内持有期
- * 存在缺失工作日的基金补齐最近 30 天缺失净值（只新增、不覆盖，来源 auto）。
+ * 一键抓取：先为库内全部基金拉取最新净值并写入，成功后执行净值补齐（见 CONTEXT.md「净值补齐」）。
  * 最新净值请求失败原样抛出且不进入补齐；单只历史请求失败记录代码后继续。
  */
 export async function fetchAndSaveNavs(
@@ -174,12 +160,13 @@ export async function fetchAndSaveNavs(
   }
 
   const today = options.today ?? todayString()
-  const quotes = await fetchNavQuotes(funds.map((f) => f.code), httpGet, options.timeoutMs)
+  const quotes = await fetchNavQuotes(funds.map((f) => f.code), httpGet)
   const byCode = new Map(quotes.map((q) => [q.fundCode, q]))
 
   const failedCodes = funds.filter((f) => !byCode.has(f.code)).map((f) => f.code)
 
-  const insert = db.prepare(
+  // 最新净值与补齐共用同一条只新增缺失日期的写入语句
+  const insertNav = db.prepare<[string, string, number, string]>(
     `INSERT OR IGNORE INTO nav_history (fund_code, date, nav, source) VALUES (?,?,?,?)`
   )
   let inserted = 0
@@ -187,16 +174,15 @@ export async function fetchAndSaveNavs(
   for (const fund of funds) {
     const quote = byCode.get(fund.code)
     if (quote === undefined) continue
-    const info = insert.run(quote.fundCode, quote.date, quote.nav, 'auto')
+    const info = insertNav.run(quote.fundCode, quote.date, quote.nav, 'auto')
     if (info.changes === 1) inserted += 1
     else skipped += 1
   }
 
-  const backfill = await backfillMissingNavs(db, funds, httpGet, {
+  const backfill = await backfillMissingNavs(db, funds, insertNav, httpGet, {
     today,
-    sleep: options.sleep ?? defaultSleep,
-    intervalMs: options.intervalMs ?? NAV_HISTORY_INTERVAL_MS,
-    timeoutMs: options.timeoutMs
+    intervalMs: options.intervalMs ?? DEFAULT_REQUEST_INTERVAL_MS,
+    sleep: options.sleep ?? defaultSleep
   })
 
   const parts = [`成功写入 ${inserted} 条最新净值`]
@@ -235,11 +221,10 @@ export async function runNavFetch(
 /** 启动自动抓取：成功静默更新，失败静默不阻塞（状态经 getFetchStatus 供界面展示） */
 export async function autoFetchNavs(
   db: Database.Database,
-  httpGet: HttpGet = defaultHttpGet,
-  options: NavFetchOptions = {}
+  httpGet: HttpGet = defaultHttpGet
 ): Promise<void> {
   try {
-    await runNavFetch(db, httpGet, options)
+    await runNavFetch(db, httpGet)
   } catch {
     // 静默：失败状态已记录
   }

@@ -17,6 +17,16 @@ interface RawNavHistoryItem {
   DWJZ?: unknown
 }
 
+/**
+ * 净值字段取值（两个接口共用）：仅接受字符串或数字，避免 Number(true) → 1 这类隐式转换；
+ * 其余类型返回 NaN，由调用方按非法条目跳过。
+ */
+function parseNavNumber(value: unknown): number {
+  if (typeof value === 'number') return value
+  if (typeof value === 'string' && value.trim() !== '') return Number(value)
+  return Number.NaN
+}
+
 /** 解析响应信封：结构异常/错误码非零抛中文错误，返回 Datas 原始条目列表 */
 function parseDatas(body: string): unknown[] {
   let json: unknown
@@ -46,7 +56,7 @@ export function parseNavQuoteList(body: string): NavQuote[] {
     if (raw === null || typeof raw !== 'object') continue
     const item = raw as RawFundInfo
     const code = normalizeFundCode(item.FCODE)
-    const nav = Number(item.NAV)
+    const nav = parseNavNumber(item.NAV)
     const date = typeof item.PDATE === 'string' ? item.PDATE : ''
     if (code === null || !Number.isFinite(nav) || nav <= 0 || !isValidDateString(date)) continue
     quotes.push({ fundCode: code, name: String(item.SHORTNAME ?? ''), date, nav })
@@ -63,7 +73,7 @@ export function parseNavHistoryList(body: string): NavHistoryPoint[] {
   for (const raw of parseDatas(body)) {
     if (raw === null || typeof raw !== 'object') continue
     const item = raw as RawNavHistoryItem
-    const nav = Number(item.DWJZ)
+    const nav = parseNavNumber(item.DWJZ)
     const date = typeof item.FSRQ === 'string' ? item.FSRQ : ''
     if (!Number.isFinite(nav) || nav <= 0 || !isValidDateString(date)) continue
     points.push({ date, nav })
