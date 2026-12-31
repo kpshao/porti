@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import {
   computeAllocationComparison,
   computeAnnualizedReturns,
+  computeCalendarData,
   computeConcentrationMetrics,
   computeFundSeries,
   computePositions,
@@ -21,6 +22,7 @@ import {
 } from '../engine'
 import type {
   BucketTarget,
+  CalendarData,
   Fund,
   FundInput,
   FundPosition,
@@ -238,6 +240,17 @@ export function registerDataIpc(): void {
       series: computeStatsSeries(funds, transactions, navPoints),
       positions: computePositions(funds, transactions, navPoints)
     }
+  })
+
+  // ---------- 收益日历页：数据日收益与全部流水（只读、全部基金口径） ----------
+
+  ipcMain.handle('calendar:data', (): CalendarData => {
+    const db = getDb()
+    if (!hasAnyData(db)) return { days: [], transactions: [] }
+    const funds = selectFunds(db)
+    const transactions = selectTransactions(db)
+    const navPoints = selectNavPoints(db)
+    return computeCalendarData(funds, transactions, navPoints)
   })
 
   // ---------- 分析页：持仓集中度指标（只读、本地计算） ----------
