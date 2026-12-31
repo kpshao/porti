@@ -15,7 +15,7 @@ import type {
   EquityRatioConfirmInput,
   FundConfigData
 } from '../../main/fundConfigTypes'
-import type { FetchStatus, NavData, NavFetchResult, NavInput } from '../../main/navTypes'
+import type { FetchStatus, NavData, NavFetchEvent, NavFetchResult, NavInput } from '../../main/navTypes'
 import type { MigrationMeta } from '../../main/migrationService'
 import type { OverviewData } from '../../main/overviewTypes'
 import type { StatsData } from '../../main/statsTypes'
@@ -61,6 +61,7 @@ declare global {
       navFetch: () => Promise<NavFetchResult>
       navPut: (input: NavInput) => Promise<void>
       navFetchStatus: () => Promise<FetchStatus>
+      navOnFetchEvent: (callback: (event: NavFetchEvent) => void) => () => void
       overviewData: () => Promise<OverviewData>
       targetSaveBuckets: (targets: BucketTarget[]) => Promise<void>
       statsData: () => Promise<StatsData>
