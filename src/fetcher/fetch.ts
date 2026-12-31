@@ -45,11 +45,14 @@ export async function fetchNavQuotes(
 /** 净值抓取的默认 HTTP 实现 */
 export const defaultHttpGet = createHttpGet({ label: '净值接口' })
 
-/** 拼接单只基金的历史净值 URL：pageSize=40 覆盖 30 天窗口所需交易日，窗口过滤在客户端完成 */
+/** 历史净值单页条数：覆盖 30 天补齐窗口所需交易日绰绰有余 */
+const NAV_HISTORY_PAGE_SIZE = '40'
+
+/** 拼接单只基金的历史净值 URL */
 export function buildNavHistoryUrl(fundCode: string): string {
   const params = new URLSearchParams({
     pageIndex: '1',
-    pageSize: '40',
+    pageSize: NAV_HISTORY_PAGE_SIZE,
     plat: 'Android',
     appType: 'ttjj',
     product: 'EFund',

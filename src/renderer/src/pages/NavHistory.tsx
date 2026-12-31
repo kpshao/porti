@@ -11,6 +11,15 @@ const SOURCE_TAG_CLASS: Record<NavPoint['source'], string> = {
   manual: 'tag tag-source-manual'
 }
 
+/** 启动自动抓取状态轮询间隔（毫秒） */
+const STATUS_POLL_INTERVAL_MS = 3000
+
+/**
+ * 最多轮询次数：启动自动抓取耗时 ≈ 1 次批量最新净值请求 + N 只疑似缺口基金各 1 次历史请求
+ * （均按 8s 超时 + 300ms 间隔串行）；150 次 × 3s = 450s，覆盖约 50 只基金全部超时的最坏情况。
+ */
+const STATUS_POLL_MAX_ATTEMPTS = 150
+
 /** 本地时区今日 YYYY-MM-DD（手动补录默认日期） */
 function todayString(): string {
   const d = new Date()
@@ -37,21 +46,21 @@ export default function NavHistory(): React.JSX.Element {
 
   useEffect(() => {
     reload()
-    // 启动自动抓取仍在进行时轮询状态（3s × 6 次，覆盖 8s 超时），结束后刷新数据
+    // 启动自动抓取仍在进行时轮询状态，结束后刷新数据
     const pollStatus = (attemptsLeft: number): void => {
       window.api
         .navFetchStatus()
         .then((status) => {
           setFetchStatus(status)
           if (status.state === 'running' && attemptsLeft > 0) {
-            setTimeout(() => pollStatus(attemptsLeft - 1), 3000)
+            setTimeout(() => pollStatus(attemptsLeft - 1), STATUS_POLL_INTERVAL_MS)
           } else if (status.state !== 'running') {
             reload()
           }
         })
         .catch(() => {})
     }
-    pollStatus(6)
+    pollStatus(STATUS_POLL_MAX_ATTEMPTS)
   }, [])
 
   const doFetch = async (): Promise<void> => {

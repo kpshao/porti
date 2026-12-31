@@ -24,6 +24,20 @@ describe('parseNavQuoteList — 批量净值接口响应解析', () => {
     expect(quotes[0].fundCode).toBe('000001')
   })
 
+  it('净值仅接受字符串或数字：布尔、数组等类型的条目跳过', () => {
+    const body = `{"Datas":[
+      {"FCODE":"000001","SHORTNAME":"字符串","PDATE":"2026-08-28","NAV":"1.5"},
+      {"FCODE":"000002","SHORTNAME":"布尔","PDATE":"2026-08-28","NAV":true},
+      {"FCODE":"000003","SHORTNAME":"数字","PDATE":"2026-08-28","NAV":2.5},
+      {"FCODE":"000004","SHORTNAME":"数组","PDATE":"2026-08-28","NAV":[1.5]}
+    ],"ErrCode":0,"Success":true,"TotalCount":4}`
+    const quotes = parseNavQuoteList(body)
+    expect(quotes).toEqual([
+      { fundCode: '000001', name: '字符串', date: '2026-08-28', nav: 1.5 },
+      { fundCode: '000003', name: '数字', date: '2026-08-28', nav: 2.5 }
+    ])
+  })
+
   it('ErrCode 非零（接口侧失败）抛中文错误', () => {
     const body = `{"Datas":[],"ErrCode":1002,"Success":false,"ErrMsg":"参数错误","TotalCount":0}`
     expect(() => parseNavQuoteList(body)).toThrow(/错误码 1002/)
@@ -62,6 +76,22 @@ describe('parseNavHistoryList — 历史净值接口响应解析', () => {
     ],"ErrCode":0,"Success":true,"TotalCount":6}`
     const points = parseNavHistoryList(body)
     expect(points).toEqual([{ date: '2026-08-28', nav: 1.5 }])
+  })
+
+  it('净值仅接受字符串或数字：布尔、对象等类型的条目跳过', () => {
+    const body = `{"Datas":[
+      {"FSRQ":"2026-08-28","DWJZ":"1.5"},
+      {"FSRQ":"2026-08-27","DWJZ":true},
+      {"FSRQ":"2026-08-26","DWJZ":1.25},
+      {"FSRQ":"2026-08-25","DWJZ":null},
+      {"FSRQ":"2026-08-24","DWJZ":{}},
+      {"FSRQ":"2026-08-23","DWJZ":[1.5]}
+    ],"ErrCode":0,"Success":true,"TotalCount":6}`
+    const points = parseNavHistoryList(body)
+    expect(points).toEqual([
+      { date: '2026-08-28', nav: 1.5 },
+      { date: '2026-08-26', nav: 1.25 }
+    ])
   })
 
   it('ErrCode 非零（接口侧失败）抛中文错误', () => {
