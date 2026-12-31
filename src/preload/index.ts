@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   BucketTarget,
+  CalendarData,
   Fund,
   FundInput,
   FundSeriesRange,
@@ -75,6 +76,7 @@ const api = {
   targetSaveBuckets: (targets: BucketTarget[]): Promise<void> =>
     ipcRenderer.invoke('target:save-buckets', targets),
   statsData: (): Promise<StatsData> => ipcRenderer.invoke('stats:data'),
+  calendarData: (): Promise<CalendarData> => ipcRenderer.invoke('calendar:data'),
   analysisData: (): Promise<AnalysisData> => ipcRenderer.invoke('analysis:data'),
   aiConfigGet: (): Promise<AiConfigView> => ipcRenderer.invoke('ai:config:get'),
   aiConfigSave: (input: AiConfigInput): Promise<AiConfigView> =>

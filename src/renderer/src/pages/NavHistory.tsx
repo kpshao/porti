@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { NAV_SOURCE_LABEL } from '../../../engine'
 import type { NavPoint } from '../../../engine'
 import type { FetchStatus, NavData, NavFetchProgress } from '../../../main/navTypes'
+import { todayString } from '../utils/date'
 import { formatNav } from '../utils/format'
 import { ipcErrorMessage } from '../utils/ipc'
 
@@ -9,13 +10,6 @@ const SOURCE_TAG_CLASS: Record<NavPoint['source'], string> = {
   import: 'tag tag-source-import',
   auto: 'tag tag-source-auto',
   manual: 'tag tag-source-manual'
-}
-
-/** 本地时区今日 YYYY-MM-DD（手动补录默认日期） */
-function todayString(): string {
-  const d = new Date()
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 /** 进度阶段文案（不区分触发来源；确定态的填充与文案同为 i/N） */

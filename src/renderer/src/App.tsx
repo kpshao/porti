@@ -5,6 +5,7 @@ import Transactions from './pages/Transactions'
 import NavHistory from './pages/NavHistory'
 import FundConfig from './pages/FundConfig'
 import Stats from './pages/Stats'
+import ProfitCalendar from './pages/ProfitCalendar'
 import Analysis from './pages/Analysis'
 import Settings from './pages/Settings'
 
@@ -23,6 +24,7 @@ const PAGES: ReadonlyArray<{
   { key: 'nav', label: '净值管理', component: NavHistory },
   { key: 'fund-config', label: '基金配置', component: FundConfig },
   { key: 'stats', label: '收益统计', component: Stats },
+  { key: 'profit-calendar', label: '收益日历', component: ProfitCalendar },
   { key: 'analysis', label: '分析', component: Analysis },
   { key: 'settings', label: '设置', component: Settings }
 ]

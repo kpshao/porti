@@ -2,6 +2,7 @@
 
 import type {
   BucketTarget,
+  CalendarData,
   Fund,
   FundInput,
   FundSeriesRange,
@@ -65,6 +66,7 @@ declare global {
       overviewData: () => Promise<OverviewData>
       targetSaveBuckets: (targets: BucketTarget[]) => Promise<void>
       statsData: () => Promise<StatsData>
+      calendarData: () => Promise<CalendarData>
       analysisData: () => Promise<AnalysisData>
       aiConfigGet: () => Promise<AiConfigView>
       aiConfigSave: (input: AiConfigInput) => Promise<AiConfigView>
