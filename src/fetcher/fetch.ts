@@ -1,11 +1,14 @@
 // 净值抓取编排：批量接口 URL 拼接 + 注入式 HTTP（mock 接缝）+ 默认实现
 
 import { createHttpGet } from './http'
-import { parseNavQuoteList } from './parse'
-import type { HttpGet, NavQuote } from './types'
+import { parseNavHistoryList, parseNavQuoteList } from './parse'
+import type { HttpGet, NavHistoryPoint, NavQuote } from './types'
 
 /** 天天基金（东方财富）公开行情接口：批量查询基金最新单位净值 */
 export const FUND_NAV_API = 'https://fundmobapi.eastmoney.com/FundMNewApi/FundMNFInfo'
+
+/** 天天基金（东方财富）移动端历史净值接口：单只基金按页查询历史单位净值 */
+export const FUND_NAV_HISTORY_API = 'https://fundmobapi.eastmoney.com/FundMNewApi/FundMNHisNetList'
 
 /** 默认超时（spec：HTTP 超时抛错交由 UI 提示手动补录） */
 export const DEFAULT_TIMEOUT_MS = 8000
@@ -41,3 +44,28 @@ export async function fetchNavQuotes(
 
 /** 净值抓取的默认 HTTP 实现 */
 export const defaultHttpGet = createHttpGet({ label: '净值接口' })
+
+/** 拼接单只基金的历史净值 URL：pageSize=40 覆盖 30 天窗口所需交易日，窗口过滤在客户端完成 */
+export function buildNavHistoryUrl(fundCode: string): string {
+  const params = new URLSearchParams({
+    pageIndex: '1',
+    pageSize: '40',
+    plat: 'Android',
+    appType: 'ttjj',
+    product: 'EFund',
+    Version: '1',
+    deviceid: 'porti-v1',
+    FCODE: fundCode
+  })
+  return `${FUND_NAV_HISTORY_API}?${params.toString()}`
+}
+
+/** 抓取单只基金的历史净值列表；HTTP/解析失败原样抛出（由调用方按单只补齐失败处理） */
+export async function fetchNavHistory(
+  fundCode: string,
+  httpGet: HttpGet,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS
+): Promise<NavHistoryPoint[]> {
+  const body = await httpGet(buildNavHistoryUrl(fundCode), timeoutMs)
+  return parseNavHistoryList(body)
+}

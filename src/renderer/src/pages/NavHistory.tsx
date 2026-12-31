@@ -120,7 +120,7 @@ export default function NavHistory(): React.JSX.Element {
             disabled={busy !== null || funds.length === 0}
             title={funds.length === 0 ? '暂无基金，请先在交易流水页导入或新建基金' : undefined}
           >
-            {busy === 'fetching' ? '抓取中…' : '一键抓取最新净值'}
+            {busy === 'fetching' ? '抓取中…' : '抓取并补齐净值'}
           </button>
         </div>
       </div>
@@ -130,11 +130,11 @@ export default function NavHistory(): React.JSX.Element {
       {/* 启动自动抓取状态：成功静默更新（仅小字提示），失败给出横幅提示（不阻塞启动） */}
       {fetchStatus !== null && fetchStatus.state === 'failed' && (
         <div className="banner banner-error">
-          启动自动抓取失败：{fetchStatus.message}。可点击「一键抓取」重试，或手动补录。
+          启动自动抓取失败：{fetchStatus.message}。可点击「抓取并补齐净值」重试，或手动补录。
         </div>
       )}
       {fetchStatus !== null && fetchStatus.state === 'running' && (
-        <div className="banner banner-info">正在自动抓取最新净值…</div>
+        <div className="banner banner-info">正在自动抓取并补齐净值…</div>
       )}
       {message !== null && <div className="banner banner-success">{message}</div>}
       {fetchStatus !== null &&
@@ -208,7 +208,7 @@ export default function NavHistory(): React.JSX.Element {
           </div>
 
           {rows.length === 0 ? (
-            <p className="muted">该基金暂无净值记录。可点击「一键抓取最新净值」或手动补录。</p>
+            <p className="muted">该基金暂无净值记录。可点击「抓取并补齐净值」或手动补录。</p>
           ) : (
             <table className="table">
               <thead>

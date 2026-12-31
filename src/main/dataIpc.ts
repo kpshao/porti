@@ -160,7 +160,7 @@ export function registerDataIpc(): void {
     equityFetchService.discard(fundCode)
   })
 
-  // ---------- 净值管理页：历史数据 + 一键抓取 + 手动补录 + 启动抓取状态 ----------
+  // ---------- 净值管理页：历史数据 + 抓取并补齐净值 + 手动补录 + 启动抓取状态 ----------
 
   ipcMain.handle('nav:data', (): NavData => {
     const db = getDb()
@@ -168,7 +168,7 @@ export function registerDataIpc(): void {
     return { funds: selectFunds(db), navPoints: selectNavPoints(db) }
   })
 
-  // 一键抓取：网络错误抛出交由界面提示（状态同时记录供横幅展示）
+  // 抓取并补齐净值：最新净值请求失败抛出交由界面提示（状态同时记录供横幅展示）
   ipcMain.handle('nav:fetch', (): Promise<NavFetchResult> => runNavFetch(getDb()))
 
   ipcMain.handle('nav:put', (_event, input: NavInput): void => {
