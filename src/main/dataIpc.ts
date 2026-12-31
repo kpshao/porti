@@ -165,9 +165,9 @@ export function registerDataIpc(): void {
     equityFetchService.discard(fundCode)
   })
 
-  // ---------- 净值管理页：历史数据 + 抓取并补齐净值 + 手动补录 + 启动抓取状态 ----------
+  // ---------- 净值管理页：历史数据 + 抓取并补齐净值 + 手动补录 + 抓取状态 ----------
 
-  // 抓取并补齐净值：进度与终态事件广播给所有窗口（启动自动抓取与手动抓取共用同一事件源）
+  // 抓取并补齐净值：抓取事件广播给所有窗口（事件协议见 navTypes.ts 的 NavFetchEvent）
   subscribeNavFetchEvents((event: NavFetchEvent) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send('nav:fetch-event', event)
@@ -187,7 +187,7 @@ export function registerDataIpc(): void {
     upsertManualNav(getDb(), input)
   })
 
-  // 启动自动抓取的最近状态（成功静默更新、失败不阻塞启动）
+  // 最近一次抓取状态（手动与启动自动抓取共用，进行中带进度快照）
   ipcMain.handle('nav:fetch-status', (): FetchStatus => getFetchStatus())
 
   // ---------- 概览页：卡片/持仓明细/三桶配置对比 + 目标编辑 ----------

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NAV_SOURCE_LABEL } from '../../../engine'
 import type { NavPoint } from '../../../engine'
 import type { FetchStatus, NavData, NavFetchProgress } from '../../../main/navTypes'
@@ -18,7 +18,7 @@ function todayString(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-/** 进度阶段文案（手动与启动自动抓取共用，不区分来源；确定态的填充与文案同为 i/N） */
+/** 进度阶段文案（不区分触发来源；确定态的填充与文案同为 i/N） */
 function progressText(progress: NavFetchProgress): string {
   if (progress.phase === 'latest') return '正在抓取最新净值…'
   return `正在补齐缺失净值 ${progress.i}/${progress.total}：${progress.fundCode} ${progress.fundName}`
@@ -27,45 +27,45 @@ function progressText(progress: NavFetchProgress): string {
 /** 净值管理页内的抓取进度横幅：阶段 1 不确定态（减少动态效果时静止），阶段 2 确定态 i/N */
 function NavProgressBanner({ progress }: { progress: NavFetchProgress }): React.JSX.Element {
   const text = progressText(progress)
-  if (progress.phase === 'latest') {
-    return (
-      <div className="banner banner-info nav-progress">
-        <div className="nav-progress-text">{text}</div>
-        <div
-          className="progress-track nav-progress-indeterminate"
-          role="progressbar"
-          aria-label={text}
-        >
-          <div className="progress-fill" />
-        </div>
-      </div>
-    )
-  }
+  const backfill = progress.phase === 'backfill' ? progress : null
   return (
     <div className="banner banner-info nav-progress">
       <div className="nav-progress-text">{text}</div>
       <div
-        className="progress-track"
+        className={backfill === null ? 'progress-track nav-progress-indeterminate' : 'progress-track'}
         role="progressbar"
-        aria-label="正在补齐缺失净值"
-        aria-valuemin={0}
-        aria-valuemax={progress.total}
-        aria-valuenow={progress.i}
+        aria-label={backfill === null ? text : '正在补齐缺失净值'}
+        aria-valuemin={backfill === null ? undefined : 0}
+        aria-valuemax={backfill?.total}
+        aria-valuenow={backfill?.i}
       >
         <div
           className="progress-fill"
-          style={{ width: `${(progress.i / progress.total) * 100}%` }}
+          style={backfill === null ? undefined : { width: `${(backfill.i / backfill.total) * 100}%` }}
         />
       </div>
     </div>
   )
 }
 
+/** 本地立即进入 running 的状态（主进程随后推送进度与终态事件） */
+function runningStatus(progress: NavFetchProgress): FetchStatus {
+  return {
+    state: 'running',
+    message: '正在抓取并补齐净值…',
+    finishedAt: null,
+    progress
+  }
+}
+
 export default function NavHistory(): React.JSX.Element {
   const [data, setData] = useState<NavData | null>(null)
   const [fundFilter, setFundFilter] = useState<string>('all')
+  // 抓取状态唯一来源：进度事件更新其 progress 字段、终态事件替换整个状态、快照直接设置
   const [fetchStatus, setFetchStatus] = useState<FetchStatus | null>(null)
-  const [progress, setProgress] = useState<NavFetchProgress | null>(null)
+  // 当前 failed 是否来自手动抓取：手动失败后补录清掉 error 时不应误显示启动自动抓取失败横幅
+  const [failedManually, setFailedManually] = useState(false)
+  const manualFetchPending = useRef(false)
   const [busy, setBusy] = useState<'fetching' | 'saving' | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -84,12 +84,19 @@ export default function NavHistory(): React.JSX.Element {
     // 先订阅进度事件再读抓取状态快照：避免启动自动抓取在两者之间结束而漏掉终态事件
     const unsubscribe = window.api.navOnFetchEvent((event) => {
       if (event.type === 'progress') {
-        setProgress(event.progress)
+        setFetchStatus((prev) =>
+          prev !== null && prev.state === 'running'
+            ? { ...prev, progress: event.progress }
+            : runningStatus(event.progress)
+        )
+        setFailedManually(false)
         return
       }
-      // 终态事件：收起进度并更新状态（手动抓取结束同样会收到）；启动自动抓取没有 Promise，全靠它收尾
-      setProgress(null)
+      // 终态事件：替换状态并刷新列表（进度由状态派生，随之收起）；启动自动抓取没有 Promise，靠它收尾
+      const manualRun = manualFetchPending.current
+      manualFetchPending.current = false
       setFetchStatus(event.status)
+      setFailedManually(manualRun && event.status.state === 'failed')
       reload()
     })
     let cancelled = false
@@ -98,7 +105,7 @@ export default function NavHistory(): React.JSX.Element {
       .then((status) => {
         if (cancelled) return
         setFetchStatus(status)
-        setProgress(status.state === 'running' ? status.progress : null)
+        setFailedManually(false)
         if (status.state !== 'running') reload()
       })
       .catch(() => {})
@@ -109,20 +116,25 @@ export default function NavHistory(): React.JSX.Element {
   }, [])
 
   const doFetch = async (): Promise<void> => {
+    manualFetchPending.current = true
     setBusy('fetching')
     setError(null)
     setMessage(null)
-    setProgress({ phase: 'latest' }) // 立即显示进度横幅，不做延迟或最短显示
+    setFailedManually(false)
+    // 立即显示进度横幅；单飞复用进行中的抓取时保留已有进度，不退回阶段 1
+    setFetchStatus((prev) =>
+      prev !== null && prev.state === 'running' && prev.progress !== null
+        ? prev
+        : runningStatus({ phase: 'latest' })
+    )
     try {
       const result = await window.api.navFetch()
       setMessage(result.message)
     } catch (e) {
       setError(ipcErrorMessage(e))
+      setFailedManually(true)
     } finally {
-      setProgress(null)
-      setFetchStatus(await window.api.navFetchStatus())
       setBusy(null)
-      reload()
     }
   }
 
@@ -164,8 +176,9 @@ export default function NavHistory(): React.JSX.Element {
     .sort((a, b) => (a.date < b.date ? 1 : -1))
 
   const selectedFund = form.fundCode === '' ? (funds[0]?.code ?? '') : form.fundCode
-  // 抓取进行中：本地忙碌或状态快照为 running（启动自动抓取与手动抓取共用按钮态）
-  const fetching = busy === 'fetching' || fetchStatus?.state === 'running' || progress !== null
+  const progress = fetchStatus?.state === 'running' ? fetchStatus.progress : null
+  // 抓取进行中：本地忙碌或状态为 running
+  const fetching = busy === 'fetching' || fetchStatus?.state === 'running'
 
   return (
     <section className="page">
@@ -185,15 +198,19 @@ export default function NavHistory(): React.JSX.Element {
 
       {error !== null && <div className="banner banner-error">{error}</div>}
 
-      {/* 抓取进行中：启动自动抓取与手动抓取共用页内进度横幅 */}
+      {/* 抓取进行中：页内进度横幅 */}
       {progress !== null && <NavProgressBanner progress={progress} />}
 
-      {/* 启动自动抓取状态：成功静默更新（仅小字提示），失败给出横幅提示（不阻塞启动）；抓取进行中不展示旧结果 */}
-      {fetchStatus !== null && fetchStatus.state === 'failed' && error === null && !fetching && (
-        <div className="banner banner-error">
-          启动自动抓取失败：{fetchStatus.message}。可点击「抓取并补齐净值」重试，或手动补录。
-        </div>
-      )}
+      {/* 启动自动抓取失败横幅（手动抓取的失败归 error 横幅）；抓取进行中不展示旧结果 */}
+      {fetchStatus !== null &&
+        fetchStatus.state === 'failed' &&
+        !failedManually &&
+        error === null &&
+        !fetching && (
+          <div className="banner banner-error">
+            启动自动抓取失败：{fetchStatus.message}。可点击「抓取并补齐净值」重试，或手动补录。
+          </div>
+        )}
       {message !== null && <div className="banner banner-success">{message}</div>}
       {fetchStatus !== null &&
         fetchStatus.state === 'ok' &&
