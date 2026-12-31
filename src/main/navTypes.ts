@@ -15,11 +15,13 @@ export interface NavData {
   navPoints: NavPoint[]
 }
 
-/** 一次抓取的结果（写入/跳过/失败明细） */
+/** 一次抓取的结果（最新净值写入/跳过/失败 + 净值补齐明细） */
 export interface NavFetchResult {
   inserted: number // 新写入条数
-  skipped: number // 同基金同日已有记录，跳过
+  skipped: number // 同基金同日已有记录，跳过（只统计最新净值抓取）
   failedCodes: string[] // 接口无数据的基金代码
+  backfilled: number // 补齐新写入条数
+  backfillFailedCodes: string[] // 历史净值补齐失败的基金代码
   message: string // 中文汇总
 }
 

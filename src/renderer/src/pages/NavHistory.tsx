@@ -11,6 +11,15 @@ const SOURCE_TAG_CLASS: Record<NavPoint['source'], string> = {
   manual: 'tag tag-source-manual'
 }
 
+/** 启动自动抓取状态轮询间隔（毫秒） */
+const STATUS_POLL_INTERVAL_MS = 3000
+
+/**
+ * 最多轮询次数：启动自动抓取耗时 ≈ 1 次批量最新净值请求 + N 只疑似缺口基金各 1 次历史请求
+ * （均按 8s 超时 + 300ms 间隔串行）；150 次 × 3s = 450s，覆盖约 50 只基金全部超时的最坏情况。
+ */
+const STATUS_POLL_MAX_ATTEMPTS = 150
+
 /** 本地时区今日 YYYY-MM-DD（手动补录默认日期） */
 function todayString(): string {
   const d = new Date()
@@ -37,21 +46,21 @@ export default function NavHistory(): React.JSX.Element {
 
   useEffect(() => {
     reload()
-    // 启动自动抓取仍在进行时轮询状态（3s × 6 次，覆盖 8s 超时），结束后刷新数据
+    // 启动自动抓取仍在进行时轮询状态，结束后刷新数据
     const pollStatus = (attemptsLeft: number): void => {
       window.api
         .navFetchStatus()
         .then((status) => {
           setFetchStatus(status)
           if (status.state === 'running' && attemptsLeft > 0) {
-            setTimeout(() => pollStatus(attemptsLeft - 1), 3000)
+            setTimeout(() => pollStatus(attemptsLeft - 1), STATUS_POLL_INTERVAL_MS)
           } else if (status.state !== 'running') {
             reload()
           }
         })
         .catch(() => {})
     }
-    pollStatus(6)
+    pollStatus(STATUS_POLL_MAX_ATTEMPTS)
   }, [])
 
   const doFetch = async (): Promise<void> => {
@@ -120,7 +129,7 @@ export default function NavHistory(): React.JSX.Element {
             disabled={busy !== null || funds.length === 0}
             title={funds.length === 0 ? '暂无基金，请先在交易流水页导入或新建基金' : undefined}
           >
-            {busy === 'fetching' ? '抓取中…' : '一键抓取最新净值'}
+            {busy === 'fetching' ? '抓取中…' : '抓取并补齐净值'}
           </button>
         </div>
       </div>
@@ -130,11 +139,11 @@ export default function NavHistory(): React.JSX.Element {
       {/* 启动自动抓取状态：成功静默更新（仅小字提示），失败给出横幅提示（不阻塞启动） */}
       {fetchStatus !== null && fetchStatus.state === 'failed' && (
         <div className="banner banner-error">
-          启动自动抓取失败：{fetchStatus.message}。可点击「一键抓取」重试，或手动补录。
+          启动自动抓取失败：{fetchStatus.message}。可点击「抓取并补齐净值」重试，或手动补录。
         </div>
       )}
       {fetchStatus !== null && fetchStatus.state === 'running' && (
-        <div className="banner banner-info">正在自动抓取最新净值…</div>
+        <div className="banner banner-info">正在自动抓取并补齐净值…</div>
       )}
       {message !== null && <div className="banner banner-success">{message}</div>}
       {fetchStatus !== null &&
@@ -208,7 +217,7 @@ export default function NavHistory(): React.JSX.Element {
           </div>
 
           {rows.length === 0 ? (
-            <p className="muted">该基金暂无净值记录。可点击「一键抓取最新净值」或手动补录。</p>
+            <p className="muted">该基金暂无净值记录。可点击「抓取并补齐净值」或手动补录。</p>
           ) : (
             <table className="table">
               <thead>

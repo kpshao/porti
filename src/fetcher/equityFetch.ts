@@ -4,6 +4,8 @@
 import { normalizeFundCode } from '../engine'
 import { parseF10AssetAllocation, parsePingzhongAssetAllocation } from './assetAllocation'
 import { createHttpGet } from './http'
+import { DEFAULT_REQUEST_INTERVAL_MS, defaultSleep } from './throttle'
+import type { Sleep } from './throttle'
 import type {
   AssetAllocationQuarter,
   EquityFetchDataSource,
@@ -18,9 +20,6 @@ export const F10_BASE = 'https://fundf10.eastmoney.com/zcpz_'
 
 /** 单次请求超时（spec：设置超时，超时按行报错、批次继续） */
 export const DEFAULT_EQUITY_TIMEOUT_MS = 10000
-
-/** 批量请求间隔（spec：顺序执行并控制频率） */
-export const DEFAULT_EQUITY_FETCH_INTERVAL_MS = 300
 
 const ALLOWED_HOSTS = ['fund.eastmoney.com', 'fundf10.eastmoney.com'] as const
 
@@ -114,12 +113,10 @@ export async function fetchEquityCandidate(
 
 export interface EquityFetchBatchOptions {
   intervalMs?: number
-  sleep?: (ms: number) => Promise<void> // 测试接缝：批量间隔不真实等待
+  sleep?: Sleep // 测试接缝：批量间隔不真实等待
   onStart?: (fundCode: string) => void // 逐行「抓取中」进展
   onResult?: (result: EquityFetchResult) => void // 逐行结果（成功或失败）
 }
-
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** 顺序批量抓取：单只失败不中断，逐行回调；请求之间按 intervalMs 控制频率 */
 export async function fetchEquityCandidateBatch(
@@ -129,7 +126,7 @@ export async function fetchEquityCandidateBatch(
 ): Promise<EquityFetchResult[]> {
   const results: EquityFetchResult[] = []
   const sleep = options.sleep ?? defaultSleep
-  const intervalMs = options.intervalMs ?? DEFAULT_EQUITY_FETCH_INTERVAL_MS
+  const intervalMs = options.intervalMs ?? DEFAULT_REQUEST_INTERVAL_MS
 
   for (let i = 0; i < fundCodes.length; i += 1) {
     if (i > 0) await sleep(intervalMs)
