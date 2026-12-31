@@ -11,7 +11,7 @@ import {
   subscribeNavFetchEvents,
   upsertManualNav
 } from './navService'
-import type { NavFetchEvent, NavFetchProgress } from './navTypes'
+import type { NavFetchEvent, NavFetchProgress, NavFetchResult } from './navTypes'
 import type { HttpGet } from '../fetcher/types'
 
 function freshDb(): Database.Database {
@@ -553,12 +553,50 @@ function progressOf(events: NavFetchEvent[]): NavFetchProgress[] {
   return events.flatMap((event) => (event.type === 'progress' ? [event.progress] : []))
 }
 
+/** 订阅并收集抓取事件（调用方负责退订） */
+function collectEvents(): { events: NavFetchEvent[]; unsubscribe: () => void } {
+  const events: NavFetchEvent[] = []
+  return { events, unsubscribe: subscribeNavFetchEvents((event) => events.push(event)) }
+}
+
+/** 两只基金均在补齐窗口内持有（两基金都有缺失工作日） */
+function seedTwoGapFunds(db: Database.Database): void {
+  seedFunds(db)
+  seedTrade(db, '买入', '000001', '2026-08-31', 100)
+  seedTrade(db, '买入', '000002', '2026-08-31', 100)
+}
+
+/** 两基金最新净值批量响应 */
+function twoQuotesBody(): string {
+  return latestBody(
+    { code: '000001', date: '2026-09-04', nav: 1.5 },
+    { code: '000002', date: '2026-09-04', nav: 2.5 }
+  )
+}
+
+/** 两只缺口基金场景：启动抓取并应答最新净值请求，停在首只历史请求前 */
+async function startTwoGapFetch(): Promise<{
+  db: Database.Database
+  http: ReturnType<typeof manualHttp>
+  events: NavFetchEvent[]
+  promise: Promise<NavFetchResult>
+  unsubscribe: () => void
+}> {
+  const db = freshDb()
+  seedTwoGapFunds(db)
+  const { events, unsubscribe } = collectEvents()
+  const http = manualHttp()
+  const promise = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
+  const latest = await http.next()
+  latest.respond(twoQuotesBody())
+  return { db, http, events, promise, unsubscribe }
+}
+
 describe('runNavFetch — 抓取进度事件与快照', () => {
   it('阶段 1 发出不确定态进度，结束时发出终态事件并清空进度；N = 0 时无阶段 2 事件', async () => {
     const db = freshDb()
     seedFunds(db)
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
+    const { events, unsubscribe } = collectEvents()
     const http = manualHttp()
 
     const promise = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
@@ -567,12 +605,7 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
     expect(events).toEqual([{ type: 'progress', progress: { phase: 'latest' } }])
     expect(getFetchStatus()).toMatchObject({ state: 'running', progress: { phase: 'latest' } })
 
-    latest.respond(
-      latestBody(
-        { code: '000001', date: '2026-09-04', nav: 1.5 },
-        { code: '000002', date: '2026-09-04', nav: 2.5 }
-      )
-    )
+    latest.respond(twoQuotesBody())
     const result = await promise
 
     expect(result.inserted).toBe(2)
@@ -593,8 +626,7 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
     const db = freshDb()
     seedFunds(db)
     seedTrade(db, '买入', '000001', '2026-08-31', 100)
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
+    const { events, unsubscribe } = collectEvents()
     const http = manualHttp()
 
     const promise = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
@@ -619,8 +651,7 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
 
   it('空库：不发起请求也不发进度事件，结束仍发终态事件', async () => {
     const db = freshDb()
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
+    const { events, unsubscribe } = collectEvents()
     const http = manualHttp()
 
     const result = await runNavFetch(db, http.httpGet)
@@ -633,22 +664,7 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
   })
 
   it('阶段 2 按缺口基金顺序在每只历史请求前发进度（i/N、代码、名称），并可由状态快照恢复', async () => {
-    const db = freshDb()
-    seedFunds(db)
-    seedTrade(db, '买入', '000001', '2026-08-31', 100)
-    seedTrade(db, '买入', '000002', '2026-08-31', 100)
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
-    const http = manualHttp()
-
-    const promise = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
-    const latest = await http.next()
-    latest.respond(
-      latestBody(
-        { code: '000001', date: '2026-09-04', nav: 1.5 },
-        { code: '000002', date: '2026-09-04', nav: 2.5 }
-      )
-    )
+    const { http, events, promise, unsubscribe } = await startTwoGapFetch()
 
     const first = await http.next()
     expect(new URL(first.url).searchParams.get('FCODE')).toBe('000001')
@@ -694,23 +710,50 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
     unsubscribe()
   })
 
-  it('单只补齐失败不中断：进度仍推进到 N/N，失败代码进入结果与汇总，其余基金正常写入', async () => {
+  it('阶段 2 在节流等待前推进进度：等待期间快照已是当前基金 i/N', async () => {
     const db = freshDb()
-    seedFunds(db)
-    seedTrade(db, '买入', '000001', '2026-08-31', 100)
-    seedTrade(db, '买入', '000002', '2026-08-31', 100)
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
+    seedTwoGapFunds(db)
+    const { events, unsubscribe } = collectEvents()
     const http = manualHttp()
-
-    const promise = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
-    const latest = await http.next()
-    latest.respond(
-      latestBody(
-        { code: '000001', date: '2026-09-04', nav: 1.5 },
-        { code: '000002', date: '2026-09-04', nav: 2.5 }
-      )
+    let releaseSleep!: () => void
+    const sleep = vi.fn(
+      (_ms: number) =>
+        new Promise<void>((resolve) => {
+          releaseSleep = resolve
+        })
     )
+
+    const promise = runNavFetch(db, http.httpGet, { today: TODAY, sleep })
+    const latest = await http.next()
+    latest.respond(twoQuotesBody())
+    const first = await http.next()
+    expect(new URL(first.url).searchParams.get('FCODE')).toBe('000001')
+    first.respond(historyBody({ date: '2026-08-31', nav: 1.0 }))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
+    // 第 2 只的进度在等待节流前发出：等待期间快照不再是上一只的 1/2，第 2 次历史请求尚未发起
+    const secondProgress: NavFetchProgress = {
+      phase: 'backfill',
+      i: 2,
+      total: 2,
+      fundCode: '000002',
+      fundName: '基金乙'
+    }
+    expect(events).toContainEqual({ type: 'progress', progress: secondProgress })
+    expect(sleep).toHaveBeenCalledWith(300)
+    expect(getFetchStatus()).toMatchObject({ state: 'running', progress: secondProgress })
+    expect(http.urls).toHaveLength(2)
+
+    releaseSleep()
+    const second = await http.next()
+    expect(new URL(second.url).searchParams.get('FCODE')).toBe('000002')
+    second.respond(historyBody({ date: '2026-08-31', nav: 2.0 }))
+    await promise
+    unsubscribe()
+  })
+
+  it('单只补齐失败不中断：进度仍推进到 N/N，失败代码进入结果与汇总，其余基金正常写入', async () => {
+    const { db, http, events, promise, unsubscribe } = await startTwoGapFetch()
 
     const first = await http.next()
     expect(new URL(first.url).searchParams.get('FCODE')).toBe('000001')
@@ -737,33 +780,24 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
     unsubscribe()
   })
 
-  it('单飞互斥：并发调用复用进行中的 Promise，只发一轮请求与进度事件', async () => {
+  it('单飞互斥：并发调用复用进行中的抓取，只发一轮请求与进度事件', async () => {
     const db = freshDb()
-    seedFunds(db)
-    seedTrade(db, '买入', '000001', '2026-08-31', 100)
-    seedTrade(db, '买入', '000002', '2026-08-31', 100)
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
+    seedTwoGapFunds(db)
+    const { events, unsubscribe } = collectEvents()
     const http = manualHttp()
 
     const first = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
     const second = runNavFetch(db, http.httpGet, { today: TODAY, sleep: async () => {} })
-    expect(second).toBe(first)
 
     const latest = await http.next()
-    latest.respond(
-      latestBody(
-        { code: '000001', date: '2026-09-04', nav: 1.5 },
-        { code: '000002', date: '2026-09-04', nav: 2.5 }
-      )
-    )
+    latest.respond(twoQuotesBody())
     const firstHistory = await http.next()
     firstHistory.respond(historyBody({ date: '2026-08-31', nav: 1.0 }))
     const secondHistory = await http.next()
     secondHistory.respond(historyBody({ date: '2026-08-31', nav: 2.0 }))
 
     const [r1, r2] = await Promise.all([first, second])
-    expect(r2).toBe(r1)
+    expect(r2).toEqual(r1)
     expect(r1.backfilled).toBe(2)
     expect(http.urls).toHaveLength(3) // 1 次批量最新净值 + 2 次历史，未发起第二轮
     expect(progressOf(events)).toEqual([
@@ -783,8 +817,7 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
   it('启动自动抓取：与手动抓取共用进行中的一轮，静默完成并产生进度事件与快照', async () => {
     const db = freshDb()
     seedFunds(db) // 无流水 → N = 0，最新净值写入后直接结束
-    const events: NavFetchEvent[] = []
-    const unsubscribe = subscribeNavFetchEvents((event) => events.push(event))
+    const { events, unsubscribe } = collectEvents()
     const http = manualHttp()
 
     const manual = runNavFetch(db, http.httpGet)
@@ -796,12 +829,7 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
     expect(getFetchStatus()).toMatchObject({ state: 'running', progress: { phase: 'latest' } })
     expect(events).toEqual([{ type: 'progress', progress: { phase: 'latest' } }])
 
-    latest.respond(
-      latestBody(
-        { code: '000001', date: '2026-09-04', nav: 1.5 },
-        { code: '000002', date: '2026-09-04', nav: 2.5 }
-      )
-    )
+    latest.respond(twoQuotesBody())
     await expect(manual).resolves.toMatchObject({ inserted: 2 })
     await expect(auto).resolves.toBeUndefined()
     expect(autoDone).toBe(true)
@@ -815,14 +843,9 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
     const db = freshDb()
     seedFunds(db)
     const http = manualHttp()
-    const eventsA: NavFetchEvent[] = []
-    const eventsB: NavFetchEvent[] = []
-    const unsubscribeA = subscribeNavFetchEvents((event) => eventsA.push(event))
-    const unsubscribeB = subscribeNavFetchEvents((event) => eventsB.push(event))
-    const quoteBody = latestBody(
-      { code: '000001', date: '2026-09-04', nav: 1.5 },
-      { code: '000002', date: '2026-09-04', nav: 2.5 }
-    )
+    const { events: eventsA, unsubscribe: unsubscribeA } = collectEvents()
+    const { events: eventsB, unsubscribe: unsubscribeB } = collectEvents()
+    const quoteBody = twoQuotesBody()
 
     const first = runNavFetch(db, http.httpGet)
     const latest1 = await http.next()
@@ -856,11 +879,10 @@ describe('runNavFetch — 抓取进度事件与快照', () => {
   it('订阅者抛错不影响抓取与其他订阅者', async () => {
     const db = freshDb()
     seedFunds(db)
-    const received: NavFetchEvent[] = []
     const unsubscribeBad = subscribeNavFetchEvents(() => {
       throw new Error('订阅者异常')
     })
-    const unsubscribeGood = subscribeNavFetchEvents((event) => received.push(event))
+    const { events: received, unsubscribe: unsubscribeGood } = collectEvents()
     const httpGet: HttpGet = async () =>
       latestBody({ code: '000001', date: '2026-09-04', nav: 1.5 })
 

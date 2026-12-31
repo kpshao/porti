@@ -188,6 +188,7 @@ body {
     transform: translateX(-100%);
   }
   to {
+    /* translateX 以填充条自身宽度（轨道 35%）为基准：100% ÷ 35% ≈ 285.7%，滑出轨道右侧 */
     transform: translateX(285.7%);
   }
 }
