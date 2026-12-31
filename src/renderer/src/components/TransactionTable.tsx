@@ -16,7 +16,8 @@ export interface TxSort {
   dir: 'asc' | 'desc'
 }
 
-const TYPE_CLASS: Record<OperationType, string> = {
+/** 流水类型标签样式（流水表与收益日历明细共用） */
+export const TX_TYPE_CLASS: Record<OperationType, string> = {
   买入: 'tag-buy',
   卖出: 'tag-sell',
   分红现金: 'tag-cash',
@@ -157,7 +158,7 @@ export default function TransactionTable({
               <tr key={t.id}>
                 <td>{t.date}</td>
                 <td>
-                  <span className={`tag ${TYPE_CLASS[t.type]}`}>{t.type}</span>
+                  <span className={`tag ${TX_TYPE_CLASS[t.type]}`}>{t.type}</span>
                 </td>
                 <td>
                   {t.fundCode} {fundNames.get(t.fundCode) ?? ''}
